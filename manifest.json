@@ -1,0 +1,20 @@
+{
+  "manifest_version": 3,
+  "name": "ADOExtensions",
+  "version": "1.0",
+  "description": "Набор локальных улучшений для интерфейса TFS / Azure DevOps.",
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "ado-extensions@local",
+      "strict_min_version": "128.0"
+    }
+  },
+  "content_scripts": [
+    {
+      "matches": ["https://*/*", "http://*/*"],
+      "js": ["content.js"],
+      "run_at": "document_idle",
+      "world": "MAIN"
+    }
+  ]
+}

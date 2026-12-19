@@ -1,0 +1,107 @@
+import { describe, expect, it } from 'vitest';
+import {
+  DEFAULT_PR_EXTRA_SETTINGS,
+  getSourcesForRepo,
+  getVisibleSourceRepos,
+  loadPrExtraSettings,
+  parseRepoInput,
+  savePrExtraSettings,
+  withRepoSources,
+} from '../src/features/pr-test-decomposition/settings';
+
+function createMemoryStorage(): Storage {
+  const map = new Map<string, string>();
+  return {
+    get length() {
+      return map.size;
+    },
+    clear() {
+      map.clear();
+    },
+    getItem(key: string) {
+      return map.get(key) ?? null;
+    },
+    key(index: number) {
+      return Array.from(map.keys())[index] ?? null;
+    },
+    removeItem(key: string) {
+      map.delete(key);
+    },
+    setItem(key: string, value: string) {
+      map.set(key, value);
+    },
+  };
+}
+
+describe('pr-test-decomposition/settings', () => {
+  it('parses Project/Repo and full TFS URLs', () => {
+    expect(parseRepoInput('Tools/app-repo')).toEqual({
+      project: 'Tools',
+      repository: 'app-repo',
+    });
+
+    expect(parseRepoInput(' /Backend/api-service/ ')).toEqual({
+      project: 'Backend',
+      repository: 'api-service',
+    });
+
+    expect(
+      parseRepoInput(
+        'https://tfs.example.com/DefaultCollection/Tools/_git/app-repo/pullrequests?_a=mine',
+      ),
+    ).toEqual({
+      project: 'Tools',
+      repository: 'app-repo',
+    });
+
+    expect(parseRepoInput('invalid')).toBeNull();
+    expect(parseRepoInput('a/b/c')).toBeNull();
+    expect(parseRepoInput('')).toBeNull();
+  });
+
+  it('returns empty default settings (hidden everywhere by default)', () => {
+    const storage = createMemoryStorage();
+    expect(loadPrExtraSettings(storage)).toEqual(DEFAULT_PR_EXTRA_SETTINGS);
+  });
+
+  it('stores independent source lists per target repository', () => {
+    const storage = createMemoryStorage();
+    let settings = DEFAULT_PR_EXTRA_SETTINGS;
+
+    settings = withRepoSources(settings, { project: 'Web', repository: 'frontend' }, [
+      { project: 'Tools', repository: 'app-repo' },
+      { project: 'tools', repository: 'APP-REPO' },
+      { project: 'Web', repository: 'frontend' },
+      { project: 'Backend', repository: 'api-service' },
+    ]);
+
+    settings = withRepoSources(settings, { project: 'Backend', repository: 'api-service' }, [
+      { project: 'Tools', repository: 'app-repo' },
+    ]);
+
+    savePrExtraSettings(settings, storage);
+    const loaded = loadPrExtraSettings(storage);
+
+    expect(getSourcesForRepo({ project: 'web', repository: 'FRONTEND' }, loaded)).toEqual([
+      { project: 'Tools', repository: 'app-repo' },
+      { project: 'Backend', repository: 'api-service' },
+    ]);
+
+    expect(getSourcesForRepo({ project: 'Backend', repository: 'api-service' }, loaded)).toEqual([
+      { project: 'Tools', repository: 'app-repo' },
+    ]);
+
+    expect(getVisibleSourceRepos({ project: 'Other', repository: 'repo' }, loaded)).toEqual([]);
+  });
+
+  it('removes target rule when its source list becomes empty', () => {
+    let settings = withRepoSources(
+      DEFAULT_PR_EXTRA_SETTINGS,
+      { project: 'Web', repository: 'frontend' },
+      [{ project: 'Tools', repository: 'app-repo' }],
+    );
+    settings = withRepoSources(settings, { project: 'Web', repository: 'frontend' }, []);
+
+    expect(settings).toEqual({ rules: {} });
+  });
+});

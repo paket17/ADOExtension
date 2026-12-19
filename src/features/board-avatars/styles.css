@@ -1,0 +1,39 @@
+.work-item-list-container .work-item .ado-checklist-avatar {
+  display: inline-block;
+  vertical-align: top;
+  margin: 0 4px 0 -4px;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+}
+
+.work-item-list-container .work-item.ado-checklist-has-avatar .work-item-title-container {
+  max-width: calc(100% - 93px);
+}
+
+.ado-tooltip-assignee {
+  opacity: 0.75;
+  margin-top: 2px;
+}
+
+.ado-badge-avatars {
+  display: inline-flex;
+  align-items: center;
+  margin-left: -4px;
+  margin-top: -8px;
+  gap: 3px;
+}
+
+.ado-badge-avatar {
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  object-fit: cover;
+  flex-shrink: 0;
+  display: inline-block;
+  vertical-align: middle;
+}
+
+.child-work-items-summary[aria-expanded="true"] ~ .ado-badge-avatars {
+  display: none;
+}

@@ -1,0 +1,63 @@
+import type { TfsIdentity } from '../../tfs/types';
+
+export interface ReviewerVoteMeta {
+  label: string;
+  iconClass: string;
+}
+
+const REVIEWER_VOTE_META: Record<number, ReviewerVoteMeta> = {
+  10: { label: 'Approved', iconClass: 'approved ms-Icon--CompletedSolid' },
+  5: { label: 'Approved with suggestions', iconClass: 'approved ms-Icon--CompletedSolid' },
+  [-5]: { label: 'Waiting for author', iconClass: 'waiting ms-Icon--Clock' },
+  [-10]: { label: 'Rejected', iconClass: 'rejected ms-Icon--StatusErrorFull' },
+};
+
+export function stripRefsPrefix(refName?: string): string {
+  if (!refName) return '';
+  return refName.replace(/^refs\/heads\//i, '');
+}
+
+export function getIdentityAvatarUrl(identity?: TfsIdentity): string | undefined {
+  return identity?.imageUrl ?? identity?._links?.avatar?.href;
+}
+
+export function getReviewerVoteMeta(vote?: number): ReviewerVoteMeta | null {
+  if (vote === undefined || vote === 0) return null;
+  return REVIEWER_VOTE_META[vote] ?? null;
+}
+
+export function formatRelativeTime(isoDate?: string, nowMs = Date.now()): string {
+  if (!isoDate) return '';
+
+  const timestamp = Date.parse(isoDate);
+  if (Number.isNaN(timestamp)) return '';
+
+  const diffMinutes = Math.max(0, Math.floor((nowMs - timestamp) / 60_000));
+  if (diffMinutes < 1) return 'just now';
+  if (diffMinutes < 60) return `${diffMinutes}m ago`;
+
+  const diffHours = Math.floor(diffMinutes / 60);
+  if (diffHours < 24) return `${diffHours}h ago`;
+
+  const diffDays = Math.floor(diffHours / 24);
+  if (diffDays === 1) return 'Yesterday';
+  if (diffDays < 30) return `${diffDays}d ago`;
+
+  return new Date(timestamp).toLocaleDateString();
+}
+
+export function loadCollapsedState(storageKey: string): boolean {
+  try {
+    return window.localStorage.getItem(storageKey) === 'true';
+  } catch {
+    return false;
+  }
+}
+
+export function saveCollapsedState(storageKey: string, collapsed: boolean): void {
+  try {
+    window.localStorage.setItem(storageKey, String(collapsed));
+  } catch {
+    // Игнорируем ошибки доступа к localStorage (private mode / квота)
+  }
+}
