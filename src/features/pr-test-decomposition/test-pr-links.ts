@@ -1,5 +1,11 @@
 import { queryOptions } from '@tanstack/react-query';
-import { queryClient } from '../../core/query-client';
+import {
+  ERROR_COOLDOWN_MS,
+  fetchWithFallback,
+  isErrorCooldownActive,
+  queryClient,
+} from '../../core/query-client';
+import { readStorageCache, writeStorageCache } from '../../core/storage-cache';
 import {
   fetchCollectionRepositories,
   fetchPrWorkItemIds,
@@ -33,50 +39,27 @@ export interface StoryPrCandidate {
   sharedWorkItemId: number;
 }
 
-const REQUEST_CONCURRENCY = 5;
+export interface MinePrContext {
+  prWorkItemPairs: Array<readonly [string, number[]]>;
+  metaMap: Map<number, WorkItemMeta>;
+}
+
+export const REQUEST_CONCURRENCY = 5;
 const WORK_ITEM_BATCH_SIZE = 200;
 const MAX_PARENT_DEPTH = 3;
 const MAX_CHILD_DEPTH = 2;
-const REPOS_STALE_TIME_MS = 10 * 60_000;
+const REPOS_STALE_TIME_MS = 15 * 60_000;
 const ACTIVE_PR_STALE_TIME_MS = 60_000;
-const ERROR_COOLDOWN_MS = 30_000;
 
 const REPOS_KEY = 'collection-repos';
+const REPOS_STORAGE_PREFIX = 'ado-ext:cache:repos:';
 const PR_WORK_ITEMS_KEY = 'pr-work-items';
 const WORK_ITEM_META_KEY = 'work-item-meta';
 const PR_DETAILS_KEY = 'pr-details';
 
 let metaRetryAfter = 0;
-
-function isErrorCooldownActive(queryKey: readonly unknown[]): boolean {
-  const state = queryClient.getQueryState(queryKey);
-  return state?.status === 'error' && Date.now() - state.errorUpdatedAt < ERROR_COOLDOWN_MS;
-}
-
-async function fetchWithFallback<T>(
-  queryKey: readonly unknown[],
-  queryFn: () => Promise<T>,
-  staleTime: number | ((data: T | undefined) => number),
-  fallback: T,
-  gcTime?: number,
-): Promise<T> {
-  if (isErrorCooldownActive(queryKey)) return fallback;
-
-  try {
-    return await queryClient.fetchQuery({
-      queryKey,
-      queryFn,
-      retry: false,
-      ...(gcTime !== undefined ? { gcTime } : {}),
-      staleTime:
-        typeof staleTime === 'function'
-          ? (query) => staleTime(query.state.data as T | undefined)
-          : staleTime,
-    });
-  } catch {
-    return fallback;
-  }
-}
+const inFlightMetaFetches = new Map<number, Promise<void>>();
+const inFlightPrContexts = new Map<string, Promise<MinePrContext>>();
 
 const STORY_TYPES = new Set([
   'user story',
@@ -133,6 +116,36 @@ export function resolveStoryIds(
   return Array.from(result);
 }
 
+export function collectStoryTreeIds(
+  storyId: number,
+  metaMap: ReadonlyMap<number, WorkItemMeta>,
+  maxDepth = MAX_CHILD_DEPTH,
+): number[] {
+  const visited = new Set<number>();
+  let frontier = [storyId];
+
+  for (let depth = 0; depth <= maxDepth && frontier.length > 0; depth += 1) {
+    const nextFrontier: number[] = [];
+
+    for (const itemId of frontier) {
+      if (visited.has(itemId)) continue;
+      visited.add(itemId);
+
+      if (depth >= maxDepth) continue;
+      const meta = metaMap.get(itemId);
+      if (!meta) continue;
+
+      for (const childId of meta.childIds ?? []) {
+        if (!visited.has(childId)) nextFrontier.push(childId);
+      }
+    }
+
+    frontier = nextFrontier;
+  }
+
+  return Array.from(visited);
+}
+
 export function collectStoryArtifactPrs(
   storyId: number,
   metaMap: ReadonlyMap<number, WorkItemMeta>,
@@ -141,42 +154,25 @@ export function collectStoryArtifactPrs(
 ): StoryPrCandidate[] {
   const results: StoryPrCandidate[] = [];
   const seenPrs = new Set<string>();
-  const visitedItems = new Set<number>();
-  let frontier = [storyId];
 
-  for (let depth = 0; depth <= maxDepth && frontier.length > 0; depth += 1) {
-    const nextFrontier: number[] = [];
+  for (const itemId of collectStoryTreeIds(storyId, metaMap, maxDepth)) {
+    const meta = metaMap.get(itemId);
+    if (!meta) continue;
 
-    for (const itemId of frontier) {
-      if (visitedItems.has(itemId)) continue;
-      visitedItems.add(itemId);
+    for (const ref of meta.prRefs ?? []) {
+      const repo = targetReposById.get(ref.repositoryId.toLowerCase());
+      if (!repo) continue;
 
-      const meta = metaMap.get(itemId);
-      if (!meta) continue;
+      const key = candidatePrKey(repo, ref.pullRequestId);
+      if (seenPrs.has(key)) continue;
+      seenPrs.add(key);
 
-      for (const ref of meta.prRefs ?? []) {
-        const repo = targetReposById.get(ref.repositoryId.toLowerCase());
-        if (!repo) continue;
-
-        const key = candidatePrKey(repo, ref.pullRequestId);
-        if (seenPrs.has(key)) continue;
-        seenPrs.add(key);
-
-        results.push({
-          repo,
-          pullRequestId: ref.pullRequestId,
-          sharedWorkItemId: storyId,
-        });
-      }
-
-      if (depth < maxDepth) {
-        for (const childId of meta.childIds ?? []) {
-          if (!visitedItems.has(childId)) nextFrontier.push(childId);
-        }
-      }
+      results.push({
+        repo,
+        pullRequestId: ref.pullRequestId,
+        sharedWorkItemId: storyId,
+      });
     }
-
-    frontier = nextFrontier;
   }
 
   return results;
@@ -198,16 +194,30 @@ export function clearTestPrCaches(): void {
     predicate: (query) => query.state.status === 'error',
   });
   metaRetryAfter = 0;
+  inFlightMetaFetches.clear();
+  inFlightPrContexts.clear();
 }
 
 async function fetchMissingWorkItemMetas(
   ids: readonly number[],
   metaMap: Map<number, WorkItemMeta>,
 ): Promise<void> {
+  const uniqueIds = Array.from(new Set(ids));
+
+  while (true) {
+    const waiting: Promise<void>[] = [];
+    for (const id of uniqueIds) {
+      const inFlight = inFlightMetaFetches.get(id);
+      if (inFlight) waiting.push(inFlight);
+    }
+    if (waiting.length === 0) break;
+    await Promise.all(waiting);
+  }
+
   const pending: number[] = [];
   const now = Date.now();
 
-  for (const id of new Set(ids)) {
+  for (const id of uniqueIds) {
     if (metaMap.has(id)) continue;
     const key = [WORK_ITEM_META_KEY, id] as const;
     const state = queryClient.getQueryState<WorkItemMeta>(key);
@@ -222,29 +232,47 @@ async function fetchMissingWorkItemMetas(
 
   for (let i = 0; i < pending.length; i += WORK_ITEM_BATCH_SIZE) {
     const chunk = pending.slice(i, i + WORK_ITEM_BATCH_SIZE);
-    let fetched: Map<number, WorkItemMeta>;
-    try {
-      fetched = await fetchWorkItemsWithRelations(chunk);
-    } catch (err) {
-      metaRetryAfter = Date.now() + ERROR_COOLDOWN_MS;
-      throw err;
-    }
+    const task = (async () => {
+      let fetched: Map<number, WorkItemMeta>;
+      try {
+        fetched = await fetchWorkItemsWithRelations(chunk);
+      } catch (err) {
+        metaRetryAfter = Date.now() + ERROR_COOLDOWN_MS;
+        throw err;
+      }
+
+      for (const id of chunk) {
+        const meta: WorkItemMeta = fetched.get(id) ?? {
+          id,
+          type: '',
+          parentId: null,
+          childIds: [],
+          prRefs: [],
+          testCaseIds: [],
+        };
+        metaMap.set(id, meta);
+        queryClient.setQueryData([WORK_ITEM_META_KEY, id], meta);
+      }
+    })();
 
     for (const id of chunk) {
-      const meta: WorkItemMeta = fetched.get(id) ?? {
-        id,
-        type: '',
-        parentId: null,
-        childIds: [],
-        prRefs: [],
-      };
-      metaMap.set(id, meta);
-      queryClient.setQueryData([WORK_ITEM_META_KEY, id], meta);
+      inFlightMetaFetches.set(id, task);
+    }
+    try {
+      await task;
+    } finally {
+      for (const id of chunk) {
+        if (inFlightMetaFetches.get(id) === task) {
+          inFlightMetaFetches.delete(id);
+        }
+      }
     }
   }
 }
 
-async function loadMetaHierarchy(directIds: readonly number[]): Promise<Map<number, WorkItemMeta>> {
+export async function loadMetaHierarchy(
+  directIds: readonly number[],
+): Promise<Map<number, WorkItemMeta>> {
   const metaMap = new Map<number, WorkItemMeta>();
 
   // Шаг 1: идём вверх до Story (обычно 1-2 batch-запроса)
@@ -263,16 +291,19 @@ async function loadMetaHierarchy(directIds: readonly number[]): Promise<Map<numb
     upFrontier = Array.from(new Set(nextParents));
   }
 
-  // Шаг 2: от найденных Story идём вниз по дочерним задачам/багам (обычно 1 batch-запрос)
+  // Шаг 2: от найденных Story идём вниз по дочерним задачам/багам (даже если они уже загружены на шаге 1)
+  const expandedDown = new Set<number>();
   let downFrontier = resolveStoryIds(directIds, metaMap);
   for (let depth = 0; depth < MAX_CHILD_DEPTH && downFrontier.length > 0; depth += 1) {
     await fetchMissingWorkItemMetas(downFrontier, metaMap);
 
     const nextChildren: number[] = [];
     for (const id of downFrontier) {
+      if (expandedDown.has(id)) continue;
+      expandedDown.add(id);
       const meta = metaMap.get(id);
       for (const childId of meta?.childIds ?? []) {
-        if (!metaMap.has(childId)) nextChildren.push(childId);
+        if (!expandedDown.has(childId)) nextChildren.push(childId);
       }
     }
     downFrontier = Array.from(new Set(nextChildren));
@@ -286,14 +317,20 @@ async function loadMetaHierarchy(directIds: readonly number[]): Promise<Map<numb
 }
 
 export function collectionReposQueryOptions(collection: string) {
-  const queryKey = [REPOS_KEY, collection.toLowerCase()] as const;
+  const normalized = collection.toLowerCase();
+  const queryKey = [REPOS_KEY, normalized] as const;
+  const storageKey = `${REPOS_STORAGE_PREFIX}${normalized}`;
   return queryOptions({
     queryKey,
-    queryFn: () => {
+    queryFn: async () => {
       if (isErrorCooldownActive(queryKey)) {
         throw queryClient.getQueryState(queryKey)?.error;
       }
-      return fetchCollectionRepositories(collection);
+      const stored = readStorageCache<GitRepositoryInfo[]>(storageKey, REPOS_STALE_TIME_MS);
+      if (stored) return stored;
+      const fetched = await fetchCollectionRepositories(collection);
+      writeStorageCache(storageKey, fetched);
+      return fetched;
     },
     staleTime: REPOS_STALE_TIME_MS,
     gcTime: REPOS_STALE_TIME_MS * 2,
@@ -307,7 +344,7 @@ export async function getCollectionRepositoriesCached(
   return queryClient.fetchQuery(collectionReposQueryOptions(collection));
 }
 
-async function getPrWorkItemIdsCached(pr: PrUrlParams): Promise<number[]> {
+export async function getPrWorkItemIdsCached(pr: PrUrlParams): Promise<number[]> {
   const prId = Number.parseInt(pr.pullRequestId, 10);
   if (Number.isNaN(prId)) return [];
 
@@ -361,25 +398,61 @@ async function getMatchedPrDetailsCached(
   };
 }
 
+export async function loadMinePrContext(
+  minePrs: readonly PrUrlParams[],
+): Promise<MinePrContext> {
+  const contextKey = minePrs.map(prUrlKey).sort().join('|');
+  const existing = inFlightPrContexts.get(contextKey);
+  if (existing) return existing;
+
+  const task = (async () => {
+    const prWorkItemPairs = await mapWithConcurrency(
+      minePrs,
+      REQUEST_CONCURRENCY,
+      async (pr) => {
+        try {
+          const ids = await getPrWorkItemIdsCached(pr);
+          return [prUrlKey(pr), ids] as const;
+        } catch {
+          return [prUrlKey(pr), [] as number[]] as const;
+        }
+      },
+    );
+
+    const allDirectIds = prWorkItemPairs.flatMap(([, ids]) => ids);
+    const metaMap =
+      allDirectIds.length > 0
+        ? await loadMetaHierarchy(allDirectIds)
+        : new Map<number, WorkItemMeta>();
+
+    return { prWorkItemPairs, metaMap };
+  })();
+
+  inFlightPrContexts.set(contextKey, task);
+  try {
+    return await task;
+  } finally {
+    if (inFlightPrContexts.get(contextKey) === task) {
+      inFlightPrContexts.delete(contextKey);
+    }
+  }
+}
+
 export async function resolveMinePrTestBadges(
   collection: string,
   testRepos: readonly RepoRef[],
   minePrs: readonly PrUrlParams[],
+  sharedContext?: MinePrContext,
+  prefetchedRepos?: readonly GitRepositoryInfo[],
 ): Promise<Map<string, MatchedTestPr[]>> {
   const result = new Map<string, MatchedTestPr[]>();
   if (testRepos.length === 0 || minePrs.length === 0) return result;
 
-  const [allRepos, prWorkItemPairs] = await Promise.all([
-    getCollectionRepositoriesCached(collection),
-    mapWithConcurrency(minePrs, REQUEST_CONCURRENCY, async (pr) => {
-      try {
-        const ids = await getPrWorkItemIdsCached(pr);
-        return [prUrlKey(pr), ids] as const;
-      } catch {
-        return [prUrlKey(pr), [] as number[]] as const;
-      }
-    }),
+  const [allRepos, context] = await Promise.all([
+    prefetchedRepos ? Promise.resolve(prefetchedRepos) : getCollectionRepositoriesCached(collection),
+    sharedContext ?? loadMinePrContext(minePrs),
   ]);
+  const { prWorkItemPairs, metaMap } = context;
 
   const targetReposById = new Map<string, RepoRef>();
   for (const repo of allRepos) {
@@ -391,12 +464,7 @@ export async function resolveMinePrTestBadges(
     }
   }
 
-  if (targetReposById.size === 0) return result;
-
-  const allDirectIds = prWorkItemPairs.flatMap(([, ids]) => ids);
-  if (allDirectIds.length === 0) return result;
-
-  const metaMap = await loadMetaHierarchy(allDirectIds);
+  if (targetReposById.size === 0 || metaMap.size === 0) return result;
 
   const candidatesByPrKey = new Map<string, StoryPrCandidate[]>();
   const uniqueCandidates = new Map<string, StoryPrCandidate>();

@@ -6,6 +6,8 @@ import type {
   PrReviewer,
   PrThreadsSummary,
   PrUrlParams,
+  TestPlanSummary,
+  TestSuiteInfo,
   TfsIdentity,
   WorkItemMeta,
 } from './types';
@@ -274,11 +276,15 @@ export async function fetchWorkItemsWithRelations(
     const parentRel = relations.find((r) => r.rel === 'System.LinkTypes.Hierarchy-Reverse');
     const childIds: number[] = [];
     const prRefs: PrArtifactRef[] = [];
+    const testCaseIds: number[] = [];
 
     for (const rel of relations) {
       if (rel.rel === 'System.LinkTypes.Hierarchy-Forward') {
         const childId = extractWorkItemIdFromUrl(rel.url);
         if (childId !== null) childIds.push(childId);
+      } else if (rel.rel === 'Microsoft.VSTS.Common.TestedBy-Forward') {
+        const tcId = extractWorkItemIdFromUrl(rel.url);
+        if (tcId !== null) testCaseIds.push(tcId);
       } else if (rel.rel === 'ArtifactLink') {
         const prRef = parsePullRequestArtifactUrl(rel.url);
         if (prRef) prRefs.push(prRef);
@@ -291,8 +297,127 @@ export async function fetchWorkItemsWithRelations(
       parentId: extractWorkItemIdFromUrl(parentRel?.url),
       childIds,
       prRefs,
+      testCaseIds,
     });
   }
 
+  return result;
+}
+
+interface RawTestPlanItem {
+  id?: number;
+  name?: string;
+  state?: string;
+}
+
+interface TestPlansResponse {
+  value?: RawTestPlanItem[];
+}
+
+export async function fetchProjectPlans(
+  collection: string,
+  project: string,
+): Promise<TestPlanSummary[]> {
+  const url = `/${encodeURIComponent(collection)}/${encodeURIComponent(project)}/_apis/testplan/plans?api-version=6.0-preview.1`;
+  const res = await fetch(url);
+  if (!res.ok) throw new Error(`HTTP ${res.status} при получении тест-планов проекта ${project}`);
+
+  const data = (await res.json()) as TestPlansResponse;
+  const result: TestPlanSummary[] = [];
+  for (const item of data.value ?? []) {
+    if (typeof item.id !== 'number' || item.id <= 0) continue;
+    result.push({
+      id: item.id,
+      name: item.name ?? '',
+      state: item.state ?? '',
+    });
+  }
+  return result;
+}
+
+interface RawTestSuiteItem {
+  id?: number;
+  name?: string;
+  suiteType?: string;
+  requirementId?: number;
+  plan?: {
+    id?: number | string;
+    name?: string;
+  };
+  project?: {
+    name?: string;
+  };
+}
+
+interface TestSuitesResponse {
+  value?: RawTestSuiteItem[];
+}
+
+function mapTestSuiteItem(
+  raw: RawTestSuiteItem,
+  fallbackProject: string,
+  fallbackPlanId = 0,
+): TestSuiteInfo | null {
+  const id = raw.id;
+  if (typeof id !== 'number' || id <= 0) return null;
+
+  const parsedPlanId =
+    typeof raw.plan?.id === 'number'
+      ? raw.plan.id
+      : typeof raw.plan?.id === 'string'
+        ? Number.parseInt(raw.plan.id, 10)
+        : 0;
+  const planId = Number.isInteger(parsedPlanId) && parsedPlanId > 0 ? parsedPlanId : fallbackPlanId;
+  if (planId <= 0) return null;
+
+  const requirementId =
+    typeof raw.requirementId === 'number' && raw.requirementId > 0 ? raw.requirementId : null;
+
+  return {
+    id,
+    name: raw.name ?? '',
+    planId,
+    planName: raw.plan?.name ?? '',
+    projectName: raw.project?.name ?? fallbackProject,
+    suiteType: raw.suiteType ?? '',
+    requirementId,
+  };
+}
+
+export async function fetchPlanSuites(
+  collection: string,
+  project: string,
+  planId: number,
+): Promise<TestSuiteInfo[]> {
+  // В ADO Server endpoint /_apis/test/Plans/{id}/suites?api-version=5.0 возвращает все сьюты одним запросом (в отличие от постраничного testplan 6.0-preview.1).
+  const url = `/${encodeURIComponent(collection)}/${encodeURIComponent(project)}/_apis/test/Plans/${planId}/suites?api-version=5.0`;
+  const res = await fetch(url);
+  if (!res.ok) throw new Error(`HTTP ${res.status} при получении сьютов плана #${planId}`);
+
+  const data = (await res.json()) as TestSuitesResponse;
+  const result: TestSuiteInfo[] = [];
+  for (const item of data.value ?? []) {
+    const mapped = mapTestSuiteItem(item, project, planId);
+    if (mapped) result.push(mapped);
+  }
+
+  return result;
+}
+
+export async function fetchSuitesByTestCaseId(
+  collection: string,
+  testCaseId: number,
+): Promise<TestSuiteInfo[]> {
+  // По документации ADO 6.0 (Get Suites By Test Case Id) запрос выполняется на уровне коллекции.
+  const url = `/${encodeURIComponent(collection)}/_apis/testplan/suites?testCaseId=${testCaseId}&api-version=6.0-preview.1`;
+  const res = await fetch(url);
+  if (!res.ok) throw new Error(`HTTP ${res.status} при поиске сьютов для Test Case #${testCaseId}`);
+
+  const data = (await res.json()) as TestSuitesResponse;
+  const result: TestSuiteInfo[] = [];
+  for (const item of data.value ?? []) {
+    const mapped = mapTestSuiteItem(item, '');
+    if (mapped) result.push(mapped);
+  }
   return result;
 }

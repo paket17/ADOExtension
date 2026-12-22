@@ -5,6 +5,7 @@ import {
   formatRepoRef,
   getSourcesForRepo,
   getTestLinkReposForRepo,
+  getTestPlanProjectsForRepo,
   isSameRepo,
   loadPrExtraSettings,
   parseRepoInput,
@@ -12,6 +13,7 @@ import {
   savePrExtraSettings,
   withRepoSources,
   withRepoTestLinks,
+  withRepoTestPlanProjects,
   type PrExtraSectionsSettings,
   type RepoRef,
 } from './settings';
@@ -141,6 +143,7 @@ export function PrSettingsModal({ collection, currentRepo, onClose }: PrSettings
   const [targetSearch, setTargetSearch] = useState('');
   const [sourceSearch, setSourceSearch] = useState('');
   const [testLinkSearch, setTestLinkSearch] = useState('');
+  const [testPlanProjectSearch, setTestPlanProjectSearch] = useState('');
 
   useEffect(() => {
     function handleKeyDown(event: KeyboardEvent) {
@@ -158,6 +161,27 @@ export function PrSettingsModal({ collection, currentRepo, onClose }: PrSettings
     () => getTestLinkReposForRepo(targetRepo, draft),
     [targetRepo, draft],
   );
+  const selectedTestPlanProjects = useMemo(
+    () => getTestPlanProjectsForRepo(targetRepo, draft),
+    [targetRepo, draft],
+  );
+
+  const availableProjects = useMemo(() => {
+    const names = new Map<string, string>();
+    for (const repo of availableRepos) {
+      names.set(repo.project.toLowerCase(), repo.project);
+    }
+    for (const project of selectedTestPlanProjects) {
+      names.set(project.toLowerCase(), project);
+    }
+    return Array.from(names.values()).sort((a, b) => a.localeCompare(b));
+  }, [availableRepos, selectedTestPlanProjects]);
+
+  const filteredProjects = useMemo(() => {
+    const query = testPlanProjectSearch.trim().toLowerCase();
+    if (!query) return availableProjects;
+    return availableProjects.filter((project) => project.toLowerCase().includes(query));
+  }, [availableProjects, testPlanProjectSearch]);
 
   const targetOptionsMap = useMemo(() => {
     const map = new Map<string, RepoRef>();
@@ -171,11 +195,15 @@ export function PrSettingsModal({ collection, currentRepo, onClose }: PrSettings
       const parsed = parseRepoInput(key);
       if (parsed) map.set(repoKey(parsed), parsed);
     }
+    for (const key of Object.keys(draft.testPlanProjects)) {
+      const parsed = parseRepoInput(key);
+      if (parsed) map.set(repoKey(parsed), parsed);
+    }
     for (const repo of availableRepos) {
       map.set(repoKey(repo), repo);
     }
     return map;
-  }, [availableRepos, currentRepo, targetRepo, draft.rules, draft.testLinkRules]);
+  }, [availableRepos, currentRepo, targetRepo, draft.rules, draft.testLinkRules, draft.testPlanProjects]);
 
   const targetOptions = useMemo(() => {
     return Array.from(targetOptionsMap.values()).sort((a, b) =>
@@ -190,17 +218,23 @@ export function PrSettingsModal({ collection, currentRepo, onClose }: PrSettings
   }, [targetOptions, targetSearch]);
 
   const configuredTargets = useMemo(() => {
-    const keys = new Set([...Object.keys(draft.rules), ...Object.keys(draft.testLinkRules)]);
+    const keys = new Set([
+      ...Object.keys(draft.rules),
+      ...Object.keys(draft.testLinkRules),
+      ...Object.keys(draft.testPlanProjects),
+    ]);
     return Array.from(keys)
       .map((key) => {
         const parsed = parseRepoInput(key);
         const repo = parsed ? (targetOptionsMap.get(repoKey(parsed)) ?? parsed) : null;
         const count =
-          (draft.rules[key]?.length ?? 0) + (draft.testLinkRules[key]?.length ?? 0);
+          (draft.rules[key]?.length ?? 0) +
+          (draft.testLinkRules[key]?.length ?? 0) +
+          (draft.testPlanProjects[key]?.length ?? 0);
         return { repo, count };
       })
       .filter((item): item is { repo: RepoRef; count: number } => Boolean(item.repo));
-  }, [draft.rules, draft.testLinkRules, targetOptionsMap]);
+  }, [draft.rules, draft.testLinkRules, draft.testPlanProjects, targetOptionsMap]);
 
   const filterCandidateRepos = (queryRaw: string) => {
     const query = queryRaw.trim().toLowerCase();
@@ -226,6 +260,17 @@ export function PrSettingsModal({ collection, currentRepo, onClose }: PrSettings
 
   function updateTargetTestLinks(nextRepos: readonly RepoRef[]) {
     setDraft((prev) => withRepoTestLinks(prev, targetRepo, nextRepos));
+  }
+
+  function toggleTestPlanProject(project: string) {
+    setDraft((prev) => {
+      const current = getTestPlanProjectsForRepo(targetRepo, prev);
+      const exists = current.some((p) => p.toLowerCase() === project.toLowerCase());
+      const next = exists
+        ? current.filter((p) => p.toLowerCase() !== project.toLowerCase())
+        : [...current, project];
+      return withRepoTestPlanProjects(prev, targetRepo, next);
+    });
   }
 
   function handleSave() {
@@ -387,6 +432,70 @@ export function PrSettingsModal({ collection, currentRepo, onClose }: PrSettings
             loading={loadingRepos}
             error={reposError}
           />
+
+          <section className="cc-pr-settings-section">
+            <h3 className="cc-pr-settings-section-title">
+              {`4. Test Plans для бейджей в ${formatRepoRef(targetRepo)}`}
+            </h3>
+            <p className="cc-pr-settings-section-desc">
+              Выберите проекты — расширение само возьмёт самый новый активный план (для сьютов) и
+              покажет сьюты найденных тест-кейсов из этого проекта.
+            </p>
+            <div className="cc-pr-settings-selected">
+              {selectedTestPlanProjects.length === 0 ? (
+                <span className="cc-pr-settings-empty-note">
+                  Для этого репозитория бейджи Test Plans отключены
+                </span>
+              ) : (
+                selectedTestPlanProjects.map((project) => (
+                  <span key={project.toLowerCase()} className="cc-pr-settings-chip">
+                    <span>{project}</span>
+                    <button
+                      type="button"
+                      className="cc-pr-settings-chip-remove"
+                      title="Удалить"
+                      aria-label={`Удалить ${project}`}
+                      onClick={() => toggleTestPlanProject(project)}
+                    >
+                      ×
+                    </button>
+                  </span>
+                ))
+              )}
+            </div>
+            <div className="cc-pr-settings-picker">
+              <input
+                type="text"
+                className="cc-pr-settings-input"
+                placeholder="Поиск проекта..."
+                value={testPlanProjectSearch}
+                onChange={(e) => setTestPlanProjectSearch(e.target.value)}
+              />
+              {renderRepoStatus() ?? (
+                <div className="cc-pr-settings-repo-list" role="group" aria-label="Проекты Test Plans">
+                  {filteredProjects.length === 0 ? (
+                    <div className="cc-pr-settings-list-status">Ничего не найдено</div>
+                  ) : (
+                    filteredProjects.map((project) => {
+                      const checked = selectedTestPlanProjects.some(
+                        (p) => p.toLowerCase() === project.toLowerCase(),
+                      );
+                      return (
+                        <label key={project.toLowerCase()} className="cc-pr-settings-repo-item">
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={() => toggleTestPlanProject(project)}
+                          />
+                          <span className="cc-pr-settings-repo-name">{project}</span>
+                        </label>
+                      );
+                    })
+                  )}
+                </div>
+              )}
+            </div>
+          </section>
         </div>
 
         <div className="cc-pr-settings-footer">

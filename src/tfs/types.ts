@@ -104,6 +104,23 @@ export interface WorkItemMeta {
   parentId: number | null;
   childIds?: number[];
   prRefs?: PrArtifactRef[];
+  testCaseIds?: number[];
+}
+
+export interface TestPlanSummary {
+  id: number;
+  name: string;
+  state: string;
+}
+
+export interface TestSuiteInfo {
+  id: number;
+  name: string;
+  planId: number;
+  planName: string;
+  projectName: string;
+  suiteType: string;
+  requirementId: number | null;
 }
 
 export interface PrThreadsSummary {

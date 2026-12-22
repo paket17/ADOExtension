@@ -6,6 +6,7 @@ export interface RepoRef {
 export interface PrExtraSectionsSettings {
   rules: Record<string, RepoRef[]>;
   testLinkRules: Record<string, RepoRef[]>;
+  testPlanProjects: Record<string, string[]>;
 }
 
 export const PR_SETTINGS_STORAGE_KEY = 'ado-ext:pr-extra-sections:v2';
@@ -14,6 +15,7 @@ export const PR_SETTINGS_CHANGED_EVENT = 'ado-ext:pr-settings-changed';
 export const DEFAULT_PR_EXTRA_SETTINGS: PrExtraSectionsSettings = {
   rules: {},
   testLinkRules: {},
+  testPlanProjects: {},
 };
 
 const GIT_URL_PATH_REGEX = /\/[^/]+\/([^/]+)\/_git\/([^/?#]+)/i;
@@ -77,6 +79,22 @@ export function parseRepoInput(raw: string): RepoRef | null {
   return { project: project.trim(), repository: repository.trim() };
 }
 
+export function dedupeProjects(projects: readonly string[]): string[] {
+  const seen = new Set<string>();
+  const result: string[] = [];
+
+  for (const raw of projects) {
+    const project = raw.trim();
+    if (!project) continue;
+    const key = project.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    result.push(project);
+  }
+
+  return result;
+}
+
 function isRepoRefLike(value: unknown): value is RepoRef {
   if (!value || typeof value !== 'object') return false;
   const candidate = value as Record<string, unknown>;
@@ -110,6 +128,24 @@ function normalizeRules(rawRules: unknown): Record<string, RepoRef[]> {
   return result;
 }
 
+function normalizeTestPlanProjects(rawRules: unknown): Record<string, string[]> {
+  if (!rawRules || typeof rawRules !== 'object') return {};
+
+  const result: Record<string, string[]> = {};
+  for (const [key, value] of Object.entries(rawRules as Record<string, unknown>)) {
+    if (!Array.isArray(value)) continue;
+    const parsedTarget = parseRepoInput(key);
+    if (!parsedTarget) continue;
+
+    const projects = dedupeProjects(value.filter((item): item is string => typeof item === 'string'));
+    if (projects.length > 0) {
+      result[repoKey(parsedTarget)] = projects;
+    }
+  }
+
+  return result;
+}
+
 export function loadPrExtraSettings(storage?: Storage): PrExtraSectionsSettings {
   const target = getStorage(storage);
   if (!target) return DEFAULT_PR_EXTRA_SETTINGS;
@@ -122,6 +158,7 @@ export function loadPrExtraSettings(storage?: Storage): PrExtraSectionsSettings 
     return {
       rules: normalizeRules(parsed.rules),
       testLinkRules: normalizeRules(parsed.testLinkRules),
+      testPlanProjects: normalizeTestPlanProjects(parsed.testPlanProjects),
     };
   } catch {
     return DEFAULT_PR_EXTRA_SETTINGS;
@@ -135,6 +172,7 @@ export function savePrExtraSettings(
   const normalized: PrExtraSectionsSettings = {
     rules: normalizeRules(settings.rules),
     testLinkRules: normalizeRules(settings.testLinkRules),
+    testPlanProjects: normalizeTestPlanProjects(settings.testPlanProjects),
   };
 
   const target = getStorage(storage);
@@ -221,4 +259,32 @@ export function getVisibleTestLinkRepos(
   return getTestLinkReposForRepo(currentRepo, settings).filter(
     (repo) => !isSameRepo(repo, currentRepo),
   );
+}
+
+export function getTestPlanProjectsForRepo(
+  targetRepo: RepoRef,
+  settings: PrExtraSectionsSettings,
+): string[] {
+  return settings.testPlanProjects[repoKey(targetRepo)] ?? [];
+}
+
+export function withRepoTestPlanProjects(
+  settings: PrExtraSectionsSettings,
+  targetRepo: RepoRef,
+  projects: readonly string[],
+): PrExtraSectionsSettings {
+  const key = repoKey(targetRepo);
+  const cleaned = dedupeProjects(projects);
+  const next = { ...settings.testPlanProjects };
+
+  if (cleaned.length === 0) {
+    delete next[key];
+  } else {
+    next[key] = cleaned;
+  }
+
+  return {
+    ...settings,
+    testPlanProjects: next,
+  };
 }

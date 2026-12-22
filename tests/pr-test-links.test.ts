@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  clearTestPrCaches,
   collectStoryArtifactPrs,
+  loadMetaHierarchy,
   resolveStoryIds,
   sortMatchedTestPrs,
 } from '../src/features/pr-test-decomposition/test-pr-links';
@@ -196,6 +198,10 @@ describe('tfs/api test link helpers', () => {
                 url: 'https://tfs/DefaultCollection/_apis/wit/workItems/600',
               },
               {
+                rel: 'Microsoft.VSTS.Common.TestedBy-Forward',
+                url: 'https://tfs/DefaultCollection/_apis/wit/workItems/700',
+              },
+              {
                 rel: 'ArtifactLink',
                 url: 'vstfs:///Git/PullRequestId/p1%2Fr1%2F77',
               },
@@ -217,7 +223,65 @@ describe('tfs/api test link helpers', () => {
       parentId: 500,
       childIds: [600],
       prRefs: [{ projectId: 'p1', repositoryId: 'r1', pullRequestId: 77 }],
+      testCaseIds: [700],
     });
     expect(metas.has(11)).toBe(false);
+  });
+
+  it('loads child Test Case of a Task that was already visited when walking up to Story', async () => {
+    clearTestPrCaches();
+    vi.stubGlobal('window', {
+      location: { pathname: '/IS-Builder8/Kotlin/_git/Sungero/pullrequests' },
+    });
+
+    const items = new Map<number, Record<string, unknown>>([
+      [
+        578790,
+        {
+          id: 578790,
+          fields: { 'System.WorkItemType': 'Task' },
+          relations: [
+            { rel: 'System.LinkTypes.Hierarchy-Reverse', url: 'https://tfs/IS-Builder8/_apis/wit/workItems/578505' },
+            { rel: 'System.LinkTypes.Hierarchy-Forward', url: 'https://tfs/IS-Builder8/_apis/wit/workItems/579530' },
+          ],
+        },
+      ],
+      [
+        578505,
+        {
+          id: 578505,
+          fields: { 'System.WorkItemType': 'User Story' },
+          relations: [
+            { rel: 'System.LinkTypes.Hierarchy-Forward', url: 'https://tfs/IS-Builder8/_apis/wit/workItems/578790' },
+          ],
+        },
+      ],
+      [
+        579530,
+        {
+          id: 579530,
+          fields: { 'System.WorkItemType': 'Test Case' },
+          relations: [
+            { rel: 'System.LinkTypes.Hierarchy-Reverse', url: 'https://tfs/IS-Builder8/_apis/wit/workItems/578790' },
+          ],
+        },
+      ],
+    ]);
+
+    const fetchMock = vi.fn().mockImplementation(async (url: string) => {
+      const match = url.match(/ids=([\d,]+)/);
+      const ids = (match?.[1] ?? '').split(',').map(Number);
+      return {
+        ok: true,
+        json: async () => ({
+          value: ids.map((id) => items.get(id) ?? null),
+        }),
+      };
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const metaMap = await loadMetaHierarchy([578790]);
+    expect(metaMap.get(579530)?.type).toBe('Test Case');
+    expect(fetchMock).toHaveBeenCalledTimes(3);
   });
 });

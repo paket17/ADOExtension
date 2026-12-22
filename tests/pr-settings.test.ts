@@ -3,6 +3,7 @@ import {
   DEFAULT_PR_EXTRA_SETTINGS,
   getSourcesForRepo,
   getTestLinkReposForRepo,
+  getTestPlanProjectsForRepo,
   getVisibleSourceRepos,
   getVisibleTestLinkRepos,
   loadPrExtraSettings,
@@ -11,6 +12,7 @@ import {
   savePrExtraSettings,
   withRepoSources,
   withRepoTestLinks,
+  withRepoTestPlanProjects,
 } from '../src/features/pr-test-decomposition/settings';
 
 function createMemoryStorage(): Storage {
@@ -106,7 +108,7 @@ describe('pr-test-decomposition/settings', () => {
     );
     settings = withRepoSources(settings, { project: 'Web', repository: 'frontend' }, []);
 
-    expect(settings).toEqual({ rules: {}, testLinkRules: {} });
+    expect(settings).toEqual({ rules: {}, testLinkRules: {}, testPlanProjects: {} });
   });
 
   it('stores testLinkRules independently and stays backward compatible with legacy JSON', () => {
@@ -131,5 +133,42 @@ describe('pr-test-decomposition/settings', () => {
       { project: 'Tools', repository: 'test-decomposition' },
     ]);
     expect(getVisibleTestLinkRepos({ project: 'Other', repository: 'repo' }, reloaded)).toEqual([]);
+  });
+
+  it('stores testPlanProjects independently and keeps only string project names', () => {
+    const storage = createMemoryStorage();
+    storage.setItem(
+      PR_SETTINGS_STORAGE_KEY,
+      JSON.stringify({
+        rules: { 'Web/frontend': [{ project: 'Tools', repository: 'extra' }] },
+        testPlanProjects: { 'Web/frontend': ['Kotlin', { project: 'Legacy' }, '  '] },
+      }),
+    );
+
+    const loaded = loadPrExtraSettings(storage);
+    expect(getTestPlanProjectsForRepo({ project: 'web', repository: 'FRONTEND' }, loaded)).toEqual([
+      'Kotlin',
+    ]);
+
+    const updated = withRepoTestPlanProjects(
+      loaded,
+      { project: 'Web', repository: 'frontend' },
+      ['Kotlin', 'kotlin', '  Sungero  ', ''],
+    );
+    savePrExtraSettings(updated, storage);
+
+    const reloaded = loadPrExtraSettings(storage);
+    expect(getTestPlanProjectsForRepo({ project: 'web', repository: 'FRONTEND' }, reloaded)).toEqual([
+      'Kotlin',
+      'Sungero',
+    ]);
+    expect(getTestPlanProjectsForRepo({ project: 'Other', repository: 'repo' }, reloaded)).toEqual([]);
+
+    const cleared = withRepoTestPlanProjects(
+      reloaded,
+      { project: 'Web', repository: 'frontend' },
+      [],
+    );
+    expect(cleared.testPlanProjects).toEqual({});
   });
 });

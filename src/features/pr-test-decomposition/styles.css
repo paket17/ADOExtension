@@ -292,6 +292,13 @@
   background: rgba(16, 124, 16, 0.08);
 }
 
+.cc-pr-test-link-badge.is-plan {
+  --plan-badge-color: color-mix(in srgb, #8b7ad8 62%, var(--text-primary-color, #222222));
+  border-color: color-mix(in srgb, var(--plan-badge-color) 65%, transparent);
+  color: var(--plan-badge-color);
+  background: color-mix(in srgb, var(--plan-badge-color) 12%, transparent);
+}
+
 .cc-pr-test-link-badge.is-draft {
   border-style: dashed;
   opacity: 0.85;

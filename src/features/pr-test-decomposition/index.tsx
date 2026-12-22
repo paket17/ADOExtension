@@ -3,6 +3,7 @@ import { mountReactWidget, unmountReactWidget } from '../../core/react-mount';
 import { isPrListPage, parsePrListUrl } from '../../tfs/context';
 import { PrSettingsTrigger } from './PrSettingsTrigger';
 import {
+  getTestPlanProjectsForRepo,
   getVisibleSourceRepos,
   getVisibleTestLinkRepos,
   loadPrExtraSettings,
@@ -11,6 +12,7 @@ import {
   type RepoRef,
 } from './settings';
 import styles from './styles.css';
+import { clearTestPlanCaches } from './test-plan-links';
 import {
   removeTestLinkBadges,
   syncTestLinkBadges,
@@ -141,9 +143,10 @@ function syncExtraSections(): void {
   const settings = loadPrExtraSettings();
   const visibleRepos = getVisibleSourceRepos(currentRepo, settings);
   const testLinkRepos = getVisibleTestLinkRepos(currentRepo, settings);
+  const testPlanProjects = getTestPlanProjectsForRepo(currentRepo, settings);
 
   syncExtraSectionCards(params.collection, visibleRepos);
-  void syncTestLinkBadges(params.collection, testLinkRepos);
+  void syncTestLinkBadges(params.collection, testLinkRepos, testPlanProjects);
 }
 
 export const prTestDecompositionFeature: FeaturePlugin = {
@@ -160,6 +163,7 @@ export const prTestDecompositionFeature: FeaturePlugin = {
   init() {
     window.addEventListener(PR_SETTINGS_CHANGED_EVENT, () => {
       clearTestPrCaches();
+      clearTestPlanCaches();
       syncExtraSections();
     });
   },
