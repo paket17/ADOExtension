@@ -1,3 +1,5 @@
+import { queryOptions } from '@tanstack/react-query';
+import { queryClient } from '../../core/query-client';
 import {
   fetchCollectionRepositories,
   fetchPrWorkItemIds,
@@ -39,70 +41,42 @@ const REPOS_STALE_TIME_MS = 10 * 60_000;
 const ACTIVE_PR_STALE_TIME_MS = 60_000;
 const ERROR_COOLDOWN_MS = 30_000;
 
-interface CacheEntry<T> {
-  value: T;
-  expiresAt: number;
-}
+const REPOS_KEY = 'collection-repos';
+const PR_WORK_ITEMS_KEY = 'pr-work-items';
+const WORK_ITEM_META_KEY = 'work-item-meta';
+const PR_DETAILS_KEY = 'pr-details';
 
-function createTtlCache<T>() {
-  const entries = new Map<string, CacheEntry<T>>();
-  const inFlight = new Map<string, Promise<T>>();
-
-  return {
-    get(key: string): T | undefined {
-      const entry = entries.get(key);
-      if (!entry) return undefined;
-      if (Date.now() >= entry.expiresAt) {
-        entries.delete(key);
-        return undefined;
-      }
-      return entry.value;
-    },
-    set(key: string, value: T, ttlMs: number): void {
-      entries.set(key, { value, expiresAt: Date.now() + ttlMs });
-    },
-    async load(
-      key: string,
-      loader: () => Promise<T>,
-      getTtlMs: (value: T) => number,
-      fallback: T,
-    ): Promise<T> {
-      const cached = this.get(key);
-      if (cached !== undefined) return cached;
-
-      const existing = inFlight.get(key);
-      if (existing) return existing;
-
-      const promise = loader()
-        .then((value) => {
-          this.set(key, value, getTtlMs(value));
-          return value;
-        })
-        .catch(() => {
-          this.set(key, fallback, ERROR_COOLDOWN_MS);
-          return fallback;
-        })
-        .finally(() => {
-          inFlight.delete(key);
-        });
-
-      inFlight.set(key, promise);
-      return promise;
-    },
-    clear(): void {
-      entries.clear();
-      inFlight.clear();
-    },
-  };
-}
-
-const reposCache = createTtlCache<GitRepositoryInfo[]>();
-const reposErrors = new Map<string, { error: unknown; expiresAt: number }>();
-const reposInFlight = new Map<string, Promise<GitRepositoryInfo[]>>();
-const prWorkItemsCache = createTtlCache<number[]>();
-const workItemMetaCache = createTtlCache<WorkItemMeta>();
-const prDetailsCache = createTtlCache<GitPullRequest | null>();
 let metaRetryAfter = 0;
+
+function isErrorCooldownActive(queryKey: readonly unknown[]): boolean {
+  const state = queryClient.getQueryState(queryKey);
+  return state?.status === 'error' && Date.now() - state.errorUpdatedAt < ERROR_COOLDOWN_MS;
+}
+
+async function fetchWithFallback<T>(
+  queryKey: readonly unknown[],
+  queryFn: () => Promise<T>,
+  staleTime: number | ((data: T | undefined) => number),
+  fallback: T,
+  gcTime?: number,
+): Promise<T> {
+  if (isErrorCooldownActive(queryKey)) return fallback;
+
+  try {
+    return await queryClient.fetchQuery({
+      queryKey,
+      queryFn,
+      retry: false,
+      ...(gcTime !== undefined ? { gcTime } : {}),
+      staleTime:
+        typeof staleTime === 'function'
+          ? (query) => staleTime(query.state.data as T | undefined)
+          : staleTime,
+    });
+  } catch {
+    return fallback;
+  }
+}
 
 const STORY_TYPES = new Set([
   'user story',
@@ -216,10 +190,13 @@ export function sortMatchedTestPrs(prs: readonly MatchedTestPr[]): MatchedTestPr
 }
 
 export function clearTestPrCaches(): void {
-  prWorkItemsCache.clear();
-  workItemMetaCache.clear();
-  prDetailsCache.clear();
-  reposErrors.clear();
+  queryClient.removeQueries({ queryKey: [PR_WORK_ITEMS_KEY] });
+  queryClient.removeQueries({ queryKey: [WORK_ITEM_META_KEY] });
+  queryClient.removeQueries({ queryKey: [PR_DETAILS_KEY] });
+  queryClient.removeQueries({
+    queryKey: [REPOS_KEY],
+    predicate: (query) => query.state.status === 'error',
+  });
   metaRetryAfter = 0;
 }
 
@@ -228,18 +205,20 @@ async function fetchMissingWorkItemMetas(
   metaMap: Map<number, WorkItemMeta>,
 ): Promise<void> {
   const pending: number[] = [];
+  const now = Date.now();
 
   for (const id of new Set(ids)) {
     if (metaMap.has(id)) continue;
-    const cached = workItemMetaCache.get(String(id));
-    if (cached) {
-      metaMap.set(id, cached);
+    const key = [WORK_ITEM_META_KEY, id] as const;
+    const state = queryClient.getQueryState<WorkItemMeta>(key);
+    if (state?.data && now - state.dataUpdatedAt < ACTIVE_PR_STALE_TIME_MS) {
+      metaMap.set(id, state.data);
     } else {
       pending.push(id);
     }
   }
 
-  if (pending.length === 0 || Date.now() < metaRetryAfter) return;
+  if (pending.length === 0 || now < metaRetryAfter) return;
 
   for (let i = 0; i < pending.length; i += WORK_ITEM_BATCH_SIZE) {
     const chunk = pending.slice(i, i + WORK_ITEM_BATCH_SIZE);
@@ -260,7 +239,7 @@ async function fetchMissingWorkItemMetas(
         prRefs: [],
       };
       metaMap.set(id, meta);
-      workItemMetaCache.set(String(id), meta, ACTIVE_PR_STALE_TIME_MS);
+      queryClient.setQueryData([WORK_ITEM_META_KEY, id], meta);
     }
   }
 }
@@ -306,47 +285,36 @@ async function loadMetaHierarchy(directIds: readonly number[]): Promise<Map<numb
   return metaMap;
 }
 
+export function collectionReposQueryOptions(collection: string) {
+  const queryKey = [REPOS_KEY, collection.toLowerCase()] as const;
+  return queryOptions({
+    queryKey,
+    queryFn: () => {
+      if (isErrorCooldownActive(queryKey)) {
+        throw queryClient.getQueryState(queryKey)?.error;
+      }
+      return fetchCollectionRepositories(collection);
+    },
+    staleTime: REPOS_STALE_TIME_MS,
+    gcTime: REPOS_STALE_TIME_MS * 2,
+    retry: false,
+  });
+}
+
 export async function getCollectionRepositoriesCached(
   collection: string,
 ): Promise<GitRepositoryInfo[]> {
-  const key = collection.toLowerCase();
-  const cached = reposCache.get(key);
-  if (cached) return cached;
-
-  const recentError = reposErrors.get(key);
-  if (recentError && Date.now() < recentError.expiresAt) {
-    throw recentError.error;
-  }
-
-  const existing = reposInFlight.get(key);
-  if (existing) return existing;
-
-  const promise = fetchCollectionRepositories(collection)
-    .then((repos) => {
-      reposErrors.delete(key);
-      reposCache.set(key, repos, REPOS_STALE_TIME_MS);
-      return repos;
-    })
-    .catch((error: unknown) => {
-      reposErrors.set(key, { error, expiresAt: Date.now() + ERROR_COOLDOWN_MS });
-      throw error;
-    })
-    .finally(() => {
-      reposInFlight.delete(key);
-    });
-
-  reposInFlight.set(key, promise);
-  return promise;
+  return queryClient.fetchQuery(collectionReposQueryOptions(collection));
 }
 
 async function getPrWorkItemIdsCached(pr: PrUrlParams): Promise<number[]> {
   const prId = Number.parseInt(pr.pullRequestId, 10);
   if (Number.isNaN(prId)) return [];
 
-  return prWorkItemsCache.load(
-    prUrlKey(pr),
+  return fetchWithFallback(
+    [PR_WORK_ITEMS_KEY, prUrlKey(pr)],
     () => fetchPrWorkItemIds(pr.collection, pr.project, pr.repository, prId),
-    () => ACTIVE_PR_STALE_TIME_MS,
+    ACTIVE_PR_STALE_TIME_MS,
     [],
   );
 }
@@ -357,8 +325,8 @@ async function getMatchedPrDetailsCached(
 ): Promise<MatchedTestPr | null> {
   const key = `${collection}/${candidatePrKey(candidate.repo, candidate.pullRequestId)}`.toLowerCase();
 
-  const pr = await prDetailsCache.load(
-    key,
+  const pr = await fetchWithFallback<GitPullRequest | null>(
+    [PR_DETAILS_KEY, key],
     () =>
       fetchPullRequestById(
         collection,
@@ -373,6 +341,7 @@ async function getMatchedPrDetailsCached(
         : ACTIVE_PR_STALE_TIME_MS;
     },
     null,
+    Number.POSITIVE_INFINITY,
   );
 
   if (!pr) return null;

@@ -1,5 +1,7 @@
-import type { ReactNode } from 'react';
+import { QueryClientProvider } from '@tanstack/react-query';
+import { createElement, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
+import { queryClient } from './query-client';
 
 export interface MountReactOptions {
   shadowDom?: boolean;
@@ -36,7 +38,7 @@ export function mountReactWidget(
     mountedRoots.set(hostElement, root);
   }
 
-  root.render(node);
+  root.render(createElement(QueryClientProvider, { client: queryClient }, node));
   return root;
 }
 

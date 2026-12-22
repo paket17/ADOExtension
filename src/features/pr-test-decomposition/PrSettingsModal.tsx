@@ -1,5 +1,6 @@
+import { useQuery } from '@tanstack/react-query';
 import { useEffect, useMemo, useState } from 'react';
-import { getCollectionRepositoriesCached } from './test-pr-links';
+import { collectionReposQueryOptions } from './test-pr-links';
 import {
   formatRepoRef,
   getSourcesForRepo,
@@ -20,8 +21,6 @@ export interface PrSettingsModalProps {
   currentRepo: RepoRef;
   onClose: () => void;
 }
-
-const repoListCache = new Map<string, RepoRef[]>();
 
 function toggleRepoInList(list: readonly RepoRef[], target: RepoRef): RepoRef[] {
   const exists = list.some((item) => isSameRepo(item, target));
@@ -121,12 +120,23 @@ export function PrSettingsModal({ collection, currentRepo, onClose }: PrSettings
   const [draft, setDraft] = useState<PrExtraSectionsSettings>(() => loadPrExtraSettings());
   const [targetRepo, setTargetRepo] = useState<RepoRef>(currentRepo);
 
-  const cacheKey = collection.toLowerCase();
-  const [availableRepos, setAvailableRepos] = useState<RepoRef[]>(
-    () => repoListCache.get(cacheKey) ?? [],
-  );
-  const [loadingRepos, setLoadingRepos] = useState(() => !repoListCache.has(cacheKey));
-  const [reposError, setReposError] = useState<string | null>(null);
+  const {
+    data: availableRepos = [],
+    isPending: loadingRepos,
+    error: reposQueryError,
+  } = useQuery({
+    ...collectionReposQueryOptions(collection),
+    select: (repos): RepoRef[] =>
+      repos
+        .filter((r) => Boolean(r.project?.name))
+        .map((r) => ({ project: r.project!.name!, repository: r.name })),
+  });
+  const reposError =
+    reposQueryError instanceof Error
+      ? reposQueryError.message
+      : reposQueryError
+        ? 'Ошибка загрузки'
+        : null;
 
   const [targetSearch, setTargetSearch] = useState('');
   const [sourceSearch, setSourceSearch] = useState('');
@@ -139,34 +149,6 @@ export function PrSettingsModal({ collection, currentRepo, onClose }: PrSettings
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [onClose]);
-
-  useEffect(() => {
-    if (repoListCache.has(cacheKey)) return;
-
-    let cancelled = false;
-    setLoadingRepos(true);
-    setReposError(null);
-
-    getCollectionRepositoriesCached(collection)
-      .then((repos) => {
-        if (cancelled) return;
-        const mapped: RepoRef[] = repos
-          .filter((r) => Boolean(r.project?.name))
-          .map((r) => ({ project: r.project!.name!, repository: r.name }));
-        repoListCache.set(cacheKey, mapped);
-        setAvailableRepos(mapped);
-        setLoadingRepos(false);
-      })
-      .catch((err: unknown) => {
-        if (cancelled) return;
-        setReposError(err instanceof Error ? err.message : 'Ошибка загрузки');
-        setLoadingRepos(false);
-      });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [cacheKey, collection]);
 
   const selectedSources = useMemo(
     () => getSourcesForRepo(targetRepo, draft),

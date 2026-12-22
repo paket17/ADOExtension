@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useQuery } from '@tanstack/react-query';
+import { useCallback, useState } from 'react';
 import { fetchAssignedPullRequests, fetchPrThreadsSummary } from '../../tfs/api';
 import { getCurrentUserId } from '../../tfs/context';
 import type { GitPullRequest, PrReviewer, PrThreadsSummary } from '../../tfs/types';
@@ -23,19 +24,8 @@ interface PrRowItem {
   summary: PrThreadsSummary;
 }
 
-interface PrSectionState {
-  items: PrRowItem[];
-  loading: boolean;
-  error: string | null;
-}
-
-const INITIAL_STATE: PrSectionState = {
-  items: [],
-  loading: true,
-  error: null,
-};
-
 const THREADS_CONCURRENCY = 5;
+const PR_SECTION_STALE_TIME_MS = 60_000;
 
 function ReviewerAvatar({ reviewer }: { reviewer: PrReviewer }) {
   const displayName = reviewer.displayName ?? 'Reviewer';
@@ -273,9 +263,7 @@ export function TestDecompositionPrSection({
   targetRepository = 'test-decomposition',
 }: TestDecompositionPrSectionProps) {
   const storageKey = `ado-ext:pr-section-collapsed:${collection}/${targetProject}/${targetRepository}`;
-  const [state, setState] = useState<PrSectionState>(INITIAL_STATE);
   const [collapsed, setCollapsed] = useState(() => loadCollapsedState(storageKey));
-  const requestIdRef = useRef(0);
 
   const toggleCollapsed = useCallback(() => {
     setCollapsed((prev) => {
@@ -285,11 +273,16 @@ export function TestDecompositionPrSection({
     });
   }, [storageKey]);
 
-  const loadPullRequests = useCallback(async () => {
-    const requestId = ++requestIdRef.current;
-    setState((prev) => ({ ...prev, loading: true, error: null }));
-
-    try {
+  const {
+    data: items = [],
+    isPending,
+    isFetching,
+    error,
+    refetch,
+  } = useQuery({
+    queryKey: ['pr-section', collection, targetProject, targetRepository],
+    staleTime: PR_SECTION_STALE_TIME_MS,
+    queryFn: async (): Promise<PrRowItem[]> => {
       const userId = await getCurrentUserId();
       const prs = await fetchAssignedPullRequests(
         collection,
@@ -297,9 +290,8 @@ export function TestDecompositionPrSection({
         targetRepository,
         userId,
       );
-      if (requestIdRef.current !== requestId) return;
 
-      const items = await mapWithConcurrency(
+      return mapWithConcurrency(
         prs,
         THREADS_CONCURRENCY,
         async (pr): Promise<PrRowItem> => {
@@ -316,23 +308,11 @@ export function TestDecompositionPrSection({
           }
         },
       );
-      if (requestIdRef.current !== requestId) return;
+    },
+  });
 
-      setState({ items, loading: false, error: null });
-    } catch (err) {
-      if (requestIdRef.current !== requestId) return;
-      const message = err instanceof Error ? err.message : 'Failed to load pull requests';
-      setState((prev) => ({ ...prev, loading: false, error: message }));
-    }
-  }, [collection, targetProject, targetRepository]);
-
-  useEffect(() => {
-    void loadPullRequests();
-    return () => {
-      requestIdRef.current += 1;
-    };
-  }, [loadPullRequests]);
-
+  const errorMessage =
+    error instanceof Error ? error.message : error ? 'Failed to load pull requests' : null;
   const sectionTitle = `${targetRepository} — Assigned to me`;
 
   return (
@@ -361,10 +341,10 @@ export function TestDecompositionPrSection({
                 <div aria-level={1} className="bolt-header-title body-xl m" role="heading">
                   <div className="repos-pr-section-header-title flex-row">
                     <span className="text-ellipsis">{sectionTitle}</span>
-                    {!state.loading && !state.error && (
+                    {!isPending && !errorMessage && (
                       <div className="margin-left-8 bolt-pill flex-row flex-center standard regular">
                         <div className="bolt-pill-content text-ellipsis" role="presentation">
-                          {state.items.length}
+                          {items.length}
                         </div>
                       </div>
                     )}
@@ -378,9 +358,9 @@ export function TestDecompositionPrSection({
                 type="button"
                 title="Refresh"
                 aria-label="Refresh pull requests"
-                disabled={state.loading}
+                disabled={isFetching}
                 className="bolt-button bolt-icon-button enabled subtle icon-only bolt-focus-treatment"
-                onClick={() => void loadPullRequests()}
+                onClick={() => void refetch()}
               >
                 <span className="fluent-icons-enabled">
                   <span
@@ -397,30 +377,30 @@ export function TestDecompositionPrSection({
       {!collapsed && (
         <div className="bolt-card-content flex-row flex-grow">
           <div className="flex-column scroll-hidden flex-grow">
-            {state.loading && (
+            {isPending && (
               <div className="cc-pr-td-status body-m">Loading pull requests...</div>
             )}
 
-            {!state.loading && state.error && (
+            {!isPending && errorMessage && (
               <div className="cc-pr-td-status cc-pr-td-error body-m">
-                <span>Error: {state.error}</span>
+                <span>Error: {errorMessage}</span>
                 <button
                   type="button"
                   className="bolt-button enabled bolt-focus-treatment"
-                  onClick={() => void loadPullRequests()}
+                  onClick={() => void refetch()}
                 >
                   <span className="bolt-button-text body-m">Retry</span>
                 </button>
               </div>
             )}
 
-            {!state.loading && !state.error && state.items.length === 0 && (
+            {!isPending && !errorMessage && items.length === 0 && (
               <div className="cc-pr-td-status body-m">
                 No active pull requests assigned to you
               </div>
             )}
 
-            {!state.loading && !state.error && state.items.length > 0 && (
+            {!isPending && !errorMessage && items.length > 0 && (
               <div className="bolt-table-container flex-grow h-scroll-hidden">
                 <table
                   aria-label="Pull request table"
@@ -439,12 +419,12 @@ export function TestDecompositionPrSection({
                     <col style={{ width: '8px' }} />
                   </colgroup>
                   <tbody>
-                    {state.items.map((item, index) => (
+                    {items.map((item, index) => (
                       <PrRow
                         key={item.pr.pullRequestId}
                         item={item}
                         index={index}
-                        total={state.items.length}
+                        total={items.length}
                         collection={collection}
                         targetProject={targetProject}
                         targetRepository={targetRepository}
