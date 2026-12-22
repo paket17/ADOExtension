@@ -1,5 +1,10 @@
 import { useQuery } from '@tanstack/react-query';
 import { useEffect, useMemo, useState } from 'react';
+import {
+  SectionsPreview,
+  TestPlanBadgesPreview,
+  TestPrBadgesPreview,
+} from './PrSettingsPreviews';
 import { collectionReposQueryOptions } from './test-pr-links';
 import {
   formatRepoRef,
@@ -24,64 +29,130 @@ export interface PrSettingsModalProps {
   onClose: () => void;
 }
 
-function toggleRepoInList(list: readonly RepoRef[], target: RepoRef): RepoRef[] {
-  const exists = list.some((item) => isSameRepo(item, target));
-  return exists ? list.filter((item) => !isSameRepo(item, target)) : [...list, target];
+type SettingsTab = 'sections' | 'test-prs' | 'test-plans';
+
+const projectKey = (project: string): string => project.toLowerCase();
+const projectLabel = (project: string): string => project;
+
+function toggleByKey<T>(
+  list: readonly T[],
+  target: T,
+  toKey: (item: T) => string,
+): T[] {
+  const key = toKey(target);
+  const exists = list.some((item) => toKey(item) === key);
+  return exists ? list.filter((item) => toKey(item) !== key) : [...list, target];
 }
 
-function RepoMultiPicker({
-  title,
-  description,
-  emptyNote,
-  placeholder,
-  groupLabel,
-  repos,
+function filterCandidateRepos(
+  repos: readonly RepoRef[],
+  targetRepo: RepoRef,
+  queryRaw: string,
+): RepoRef[] {
+  const query = queryRaw.trim().toLowerCase();
+  return repos.filter((repo) => {
+    if (isSameRepo(repo, targetRepo)) return false;
+    if (!query) return true;
+    return formatRepoRef(repo).toLowerCase().includes(query);
+  });
+}
+
+function areStringListsEqual(a: readonly string[], b: readonly string[]): boolean {
+  if (a.length !== b.length) return false;
+  const setA = new Set(a.map((item) => item.toLowerCase()));
+  return b.every((item) => setA.has(item.toLowerCase()));
+}
+
+function areRuleMapsEqual<T>(
+  a: Record<string, readonly T[]>,
+  b: Record<string, readonly T[]>,
+  toKey: (item: T) => string,
+): boolean {
+  const keysA = Object.keys(a);
+  const keysB = Object.keys(b);
+  if (keysA.length !== keysB.length) return false;
+  return keysA.every((key) => {
+    const listA = a[key];
+    const listB = b[key];
+    if (!listA || !listB) return false;
+    return areStringListsEqual(listA.map(toKey), listB.map(toKey));
+  });
+}
+
+function areSettingsEqual(a: PrExtraSectionsSettings, b: PrExtraSectionsSettings): boolean {
+  return (
+    areRuleMapsEqual(a.rules, b.rules, repoKey) &&
+    areRuleMapsEqual(a.testLinkRules, b.testLinkRules, repoKey) &&
+    areRuleMapsEqual(a.testPlanProjects, b.testPlanProjects, projectKey)
+  );
+}
+
+function ChecklistPicker<T>({
+  items,
   selected,
+  getKey,
+  getLabel,
   search,
   onSearchChange,
-  onChange,
+  onToggle,
+  onClear,
+  placeholder,
+  groupLabel,
+  emptySelectedText,
   loading,
   error,
 }: {
-  title: string;
-  description: string;
-  emptyNote: string;
-  placeholder: string;
-  groupLabel: string;
-  repos: readonly RepoRef[];
-  selected: readonly RepoRef[];
+  items: readonly T[];
+  selected: readonly T[];
+  getKey: (item: T) => string;
+  getLabel: (item: T) => string;
   search: string;
   onSearchChange: (value: string) => void;
-  onChange: (next: readonly RepoRef[]) => void;
+  onToggle: (item: T) => void;
+  onClear: () => void;
+  placeholder: string;
+  groupLabel: string;
+  emptySelectedText: string;
   loading: boolean;
   error: string | null;
 }) {
-  const selectedKeys = useMemo(() => new Set(selected.map(repoKey)), [selected]);
+  const selectedKeys = useMemo(() => new Set(selected.map(getKey)), [selected, getKey]);
 
   return (
-    <section className="cc-pr-settings-section">
-      <h3 className="cc-pr-settings-section-title">{title}</h3>
-      <p className="cc-pr-settings-section-desc">{description}</p>
-
-      {selected.length > 0 ? (
-        <div className="cc-pr-settings-chips">
-          {selected.map((repo) => (
-            <span key={repoKey(repo)} className="cc-pr-settings-chip">
-              <span>{formatRepoRef(repo)}</span>
-              <button
-                type="button"
-                aria-label={`Удалить ${formatRepoRef(repo)}`}
-                className="cc-pr-settings-chip-remove"
-                onClick={() => onChange(toggleRepoInList(selected, repo))}
-              >
-                ×
-              </button>
-            </span>
-          ))}
-        </div>
-      ) : (
-        <div className="cc-pr-settings-empty-note">{emptyNote}</div>
-      )}
+    <div className="cc-pr-settings-picker-wrap">
+      <div className="cc-pr-settings-selected-bar">
+        {selected.length > 0 ? (
+          <>
+            <div className="cc-pr-settings-chips">
+              {selected.map((item) => {
+                const label = getLabel(item);
+                return (
+                  <span key={getKey(item)} className="cc-pr-settings-chip">
+                    <span>{label}</span>
+                    <button
+                      type="button"
+                      aria-label={`Удалить ${label}`}
+                      className="cc-pr-settings-chip-remove"
+                      onClick={() => onToggle(item)}
+                    >
+                      ×
+                    </button>
+                  </span>
+                );
+              })}
+            </div>
+            <button
+              type="button"
+              className="cc-pr-settings-clear-btn"
+              onClick={onClear}
+            >
+              Сбросить
+            </button>
+          </>
+        ) : (
+          <div className="cc-pr-settings-empty-note">{emptySelectedText}</div>
+        )}
+      </div>
 
       <div className="cc-pr-settings-picker">
         <input
@@ -92,21 +163,29 @@ function RepoMultiPicker({
           onChange={(e) => onSearchChange(e.target.value)}
         />
 
-        {!loading && !error && (
+        {error && (
+          <div className="cc-pr-settings-list-status cc-pr-settings-error">
+            Не удалось загрузить список ({error})
+          </div>
+        )}
+
+        {loading ? (
+          <div className="cc-pr-settings-list-status">Загрузка списка из TFS...</div>
+        ) : (!error || items.length > 0) && (
           <div className="cc-pr-settings-repo-list" role="group" aria-label={groupLabel}>
-            {repos.length === 0 ? (
+            {items.length === 0 ? (
               <div className="cc-pr-settings-list-status">Ничего не найдено</div>
             ) : (
-              repos.map((repo) => {
-                const key = repoKey(repo);
+              items.map((item) => {
+                const key = getKey(item);
                 return (
                   <label key={key} className="cc-pr-settings-repo-item">
                     <input
                       type="checkbox"
                       checked={selectedKeys.has(key)}
-                      onChange={() => onChange(toggleRepoInList(selected, repo))}
+                      onChange={() => onToggle(item)}
                     />
-                    <span className="cc-pr-settings-repo-name">{formatRepoRef(repo)}</span>
+                    <span className="cc-pr-settings-repo-name">{getLabel(item)}</span>
                   </label>
                 );
               })
@@ -114,13 +193,21 @@ function RepoMultiPicker({
           </div>
         )}
       </div>
-    </section>
+    </div>
   );
 }
 
 export function PrSettingsModal({ collection, currentRepo, onClose }: PrSettingsModalProps) {
-  const [draft, setDraft] = useState<PrExtraSectionsSettings>(() => loadPrExtraSettings());
+  const [initialSettings] = useState<PrExtraSectionsSettings>(() => loadPrExtraSettings());
+  const [draft, setDraft] = useState<PrExtraSectionsSettings>(initialSettings);
   const [targetRepo, setTargetRepo] = useState<RepoRef>(currentRepo);
+  const [activeTab, setActiveTab] = useState<SettingsTab>('sections');
+  const [targetPickerOpen, setTargetPickerOpen] = useState(false);
+
+  const [targetSearch, setTargetSearch] = useState('');
+  const [sourceSearch, setSourceSearch] = useState('');
+  const [testLinkSearch, setTestLinkSearch] = useState('');
+  const [testPlanProjectSearch, setTestPlanProjectSearch] = useState('');
 
   const {
     data: availableRepos = [],
@@ -140,18 +227,18 @@ export function PrSettingsModal({ collection, currentRepo, onClose }: PrSettings
         ? 'Ошибка загрузки'
         : null;
 
-  const [targetSearch, setTargetSearch] = useState('');
-  const [sourceSearch, setSourceSearch] = useState('');
-  const [testLinkSearch, setTestLinkSearch] = useState('');
-  const [testPlanProjectSearch, setTestPlanProjectSearch] = useState('');
-
   useEffect(() => {
     function handleKeyDown(event: KeyboardEvent) {
-      if (event.key === 'Escape') onClose();
+      if (event.key !== 'Escape') return;
+      if (targetPickerOpen) {
+        setTargetPickerOpen(false);
+        return;
+      }
+      onClose();
     }
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [onClose]);
+  }, [onClose, targetPickerOpen]);
 
   const selectedSources = useMemo(
     () => getSourcesForRepo(targetRepo, draft),
@@ -164,6 +251,22 @@ export function PrSettingsModal({ collection, currentRepo, onClose }: PrSettings
   const selectedTestPlanProjects = useMemo(
     () => getTestPlanProjectsForRepo(targetRepo, draft),
     [targetRepo, draft],
+  );
+
+  const isDirty = useMemo(
+    () => !areSettingsEqual(draft, initialSettings),
+    [draft, initialSettings],
+  );
+
+  const allConfiguredKeys = useMemo(
+    () => [
+      ...new Set([
+        ...Object.keys(draft.rules),
+        ...Object.keys(draft.testLinkRules),
+        ...Object.keys(draft.testPlanProjects),
+      ]),
+    ],
+    [draft.rules, draft.testLinkRules, draft.testPlanProjects],
   );
 
   const availableProjects = useMemo(() => {
@@ -187,15 +290,7 @@ export function PrSettingsModal({ collection, currentRepo, onClose }: PrSettings
     const map = new Map<string, RepoRef>();
     map.set(repoKey(currentRepo), currentRepo);
     map.set(repoKey(targetRepo), targetRepo);
-    for (const key of Object.keys(draft.rules)) {
-      const parsed = parseRepoInput(key);
-      if (parsed) map.set(repoKey(parsed), parsed);
-    }
-    for (const key of Object.keys(draft.testLinkRules)) {
-      const parsed = parseRepoInput(key);
-      if (parsed) map.set(repoKey(parsed), parsed);
-    }
-    for (const key of Object.keys(draft.testPlanProjects)) {
+    for (const key of allConfiguredKeys) {
       const parsed = parseRepoInput(key);
       if (parsed) map.set(repoKey(parsed), parsed);
     }
@@ -203,7 +298,7 @@ export function PrSettingsModal({ collection, currentRepo, onClose }: PrSettings
       map.set(repoKey(repo), repo);
     }
     return map;
-  }, [availableRepos, currentRepo, targetRepo, draft.rules, draft.testLinkRules, draft.testPlanProjects]);
+  }, [availableRepos, currentRepo, targetRepo, allConfiguredKeys]);
 
   const targetOptions = useMemo(() => {
     return Array.from(targetOptionsMap.values()).sort((a, b) =>
@@ -218,12 +313,7 @@ export function PrSettingsModal({ collection, currentRepo, onClose }: PrSettings
   }, [targetOptions, targetSearch]);
 
   const configuredTargets = useMemo(() => {
-    const keys = new Set([
-      ...Object.keys(draft.rules),
-      ...Object.keys(draft.testLinkRules),
-      ...Object.keys(draft.testPlanProjects),
-    ]);
-    return Array.from(keys)
+    return allConfiguredKeys
       .map((key) => {
         const parsed = parseRepoInput(key);
         const repo = parsed ? (targetOptionsMap.get(repoKey(parsed)) ?? parsed) : null;
@@ -234,43 +324,28 @@ export function PrSettingsModal({ collection, currentRepo, onClose }: PrSettings
         return { repo, count };
       })
       .filter((item): item is { repo: RepoRef; count: number } => Boolean(item.repo));
-  }, [draft.rules, draft.testLinkRules, draft.testPlanProjects, targetOptionsMap]);
+  }, [allConfiguredKeys, draft.rules, draft.testLinkRules, draft.testPlanProjects, targetOptionsMap]);
 
-  const filterCandidateRepos = (queryRaw: string) => {
-    const query = queryRaw.trim().toLowerCase();
-    return availableRepos.filter((repo) => {
-      if (isSameRepo(repo, targetRepo)) return false;
-      if (!query) return true;
-      return formatRepoRef(repo).toLowerCase().includes(query);
-    });
-  };
+  const hasOtherConfiguredTargets = configuredTargets.some(
+    ({ repo }) => !isSameRepo(repo, targetRepo),
+  );
 
   const filteredSourceRepos = useMemo(
-    () => filterCandidateRepos(sourceSearch),
+    () => filterCandidateRepos(availableRepos, targetRepo, sourceSearch),
     [availableRepos, sourceSearch, targetRepo],
   );
   const filteredTestLinkRepos = useMemo(
-    () => filterCandidateRepos(testLinkSearch),
+    () => filterCandidateRepos(availableRepos, targetRepo, testLinkSearch),
     [availableRepos, testLinkSearch, targetRepo],
   );
 
-  function updateTargetSources(nextSources: readonly RepoRef[]) {
-    setDraft((prev) => withRepoSources(prev, targetRepo, nextSources));
-  }
-
-  function updateTargetTestLinks(nextRepos: readonly RepoRef[]) {
-    setDraft((prev) => withRepoTestLinks(prev, targetRepo, nextRepos));
-  }
-
-  function toggleTestPlanProject(project: string) {
-    setDraft((prev) => {
-      const current = getTestPlanProjectsForRepo(targetRepo, prev);
-      const exists = current.some((p) => p.toLowerCase() === project.toLowerCase());
-      const next = exists
-        ? current.filter((p) => p.toLowerCase() !== project.toLowerCase())
-        : [...current, project];
-      return withRepoTestPlanProjects(prev, targetRepo, next);
-    });
+  function selectTargetRepo(repo: RepoRef) {
+    setTargetRepo(repo);
+    setTargetPickerOpen(false);
+    setTargetSearch('');
+    setSourceSearch('');
+    setTestLinkSearch('');
+    setTestPlanProjectSearch('');
   }
 
   function handleSave() {
@@ -278,33 +353,27 @@ export function PrSettingsModal({ collection, currentRepo, onClose }: PrSettings
     onClose();
   }
 
-  function renderRepoStatus() {
-    if (loadingRepos) {
-      return <div className="cc-pr-settings-list-status">Загрузка репозиториев...</div>;
-    }
-    if (reposError) {
-      return (
-        <div className="cc-pr-settings-list-status cc-pr-settings-error">
-          Не удалось загрузить список репозиториев из TFS ({reposError})
-        </div>
-      );
-    }
-    return null;
-  }
+  const tabs: Array<{ id: SettingsTab; label: string; count: number }> = [
+    { id: 'sections', label: 'Секции PR', count: selectedSources.length },
+    { id: 'test-prs', label: 'PR с тестами', count: selectedTestRepos.length },
+    { id: 'test-plans', label: 'Test Plans', count: selectedTestPlanProjects.length },
+  ];
+
+  const isCurrentTarget = isSameRepo(targetRepo, currentRepo);
 
   return (
     <div
       className="cc-pr-settings-backdrop"
       role="dialog"
       aria-modal="true"
-      aria-label="Настройки дополнительных секций PR"
+      aria-label="Настройки списка PR"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
       <div className="cc-pr-settings-modal bolt-card depth-16">
         <div className="cc-pr-settings-header">
-          <h2 className="cc-pr-settings-title">Дополнительные секции PR</h2>
+          <h2 className="cc-pr-settings-title">Настройки списка PR</h2>
           <button
             type="button"
             aria-label="Закрыть настройки"
@@ -317,28 +386,37 @@ export function PrSettingsModal({ collection, currentRepo, onClose }: PrSettings
           </button>
         </div>
 
-        <div className="cc-pr-settings-body">
-          {renderRepoStatus()}
-
-          <section className="cc-pr-settings-section">
-            <div className="cc-pr-settings-section-head">
-              <h3 className="cc-pr-settings-section-title">
-                1. Где показывать: {formatRepoRef(targetRepo)}
-              </h3>
-              {!isSameRepo(targetRepo, currentRepo) && (
+        <div className="cc-pr-settings-target-bar">
+          <div className="cc-pr-settings-target-row">
+            <span className="cc-pr-settings-target-label">Для репозитория:</span>
+            <span className="cc-pr-settings-target-name">
+              {formatRepoRef(targetRepo)}
+              {isCurrentTarget && <span className="cc-pr-settings-target-badge">текущий</span>}
+            </span>
+            <div className="cc-pr-settings-target-actions">
+              {!isCurrentTarget && (
                 <button
                   type="button"
-                  className="bolt-button enabled subtle cc-pr-settings-quick-btn"
-                  onClick={() => setTargetRepo(currentRepo)}
+                  className="cc-pr-settings-link-btn"
+                  onClick={() => selectTargetRepo(currentRepo)}
                 >
-                  <span className="bolt-button-text body-s">
-                    Текущий ({formatRepoRef(currentRepo)})
-                  </span>
+                  К текущему
                 </button>
               )}
+              <button
+                type="button"
+                className="cc-pr-settings-link-btn"
+                aria-expanded={targetPickerOpen}
+                onClick={() => setTargetPickerOpen((prev) => !prev)}
+              >
+                {targetPickerOpen ? 'Скрыть' : 'Сменить'}
+              </button>
             </div>
+          </div>
 
-            {configuredTargets.length > 0 && (
+          {hasOtherConfiguredTargets && !targetPickerOpen && (
+            <div className="cc-pr-settings-target-shortcuts">
+              <span className="cc-pr-settings-target-shortcuts-label">Настроены:</span>
               <div className="cc-pr-settings-chips">
                 {configuredTargets.map(({ repo, count }) => {
                   const active = isSameRepo(repo, targetRepo);
@@ -349,25 +427,34 @@ export function PrSettingsModal({ collection, currentRepo, onClose }: PrSettings
                       className={`cc-pr-settings-chip cc-pr-settings-chip-btn ${
                         active ? 'is-active' : ''
                       }`}
-                      onClick={() => setTargetRepo(repo)}
+                      onClick={() => selectTargetRepo(repo)}
                     >
-                      {formatRepoRef(repo)} ({count})
+                      {formatRepoRef(repo)} · {count}
                     </button>
                   );
                 })}
               </div>
-            )}
+            </div>
+          )}
 
-            <div className="cc-pr-settings-picker">
+          {targetPickerOpen && (
+            <div className="cc-pr-settings-picker cc-pr-settings-target-picker">
               <input
                 type="search"
                 value={targetSearch}
-                placeholder="Поиск репозитория, где показывать..."
+                placeholder="Найти репозиторий..."
                 className="cc-pr-settings-input"
+                autoFocus
                 onChange={(e) => setTargetSearch(e.target.value)}
               />
-
-              {!loadingRepos && (
+              {reposError && (
+                <div className="cc-pr-settings-list-status cc-pr-settings-error">
+                  Не удалось загрузить список из TFS ({reposError})
+                </div>
+              )}
+              {loadingRepos ? (
+                <div className="cc-pr-settings-list-status">Загрузка репозиториев...</div>
+              ) : (
                 <div
                   className="cc-pr-settings-repo-list cc-pr-settings-repo-list-compact"
                   role="radiogroup"
@@ -377,18 +464,17 @@ export function PrSettingsModal({ collection, currentRepo, onClose }: PrSettings
                     <div className="cc-pr-settings-list-status">Ничего не найдено</div>
                   ) : (
                     filteredTargetOptions.map((repo) => {
-                      const key = repoKey(repo);
                       const selected = isSameRepo(repo, targetRepo);
                       return (
                         <label
-                          key={key}
+                          key={repoKey(repo)}
                           className={`cc-pr-settings-repo-item ${selected ? 'is-selected' : ''}`}
                         >
                           <input
                             type="radio"
                             name="cc-pr-settings-target"
                             checked={selected}
-                            onChange={() => setTargetRepo(repo)}
+                            onChange={() => selectTargetRepo(repo)}
                           />
                           <span className="cc-pr-settings-repo-name">
                             {formatRepoRef(repo)}
@@ -401,118 +487,156 @@ export function PrSettingsModal({ collection, currentRepo, onClose }: PrSettings
                 </div>
               )}
             </div>
-          </section>
+          )}
+        </div>
 
-          <RepoMultiPicker
-            title={`2. Что показывать в ${formatRepoRef(targetRepo)}`}
-            description="Выберите один или несколько репозиториев — каждый появится отдельной секцией на вкладке Mine."
-            emptyNote="Для этого репозитория дополнительные секции отключены"
-            placeholder="Поиск по репозиториям коллекции..."
-            groupLabel="Репозитории-источники"
-            repos={filteredSourceRepos}
-            selected={selectedSources}
-            search={sourceSearch}
-            onSearchChange={setSourceSearch}
-            onChange={updateTargetSources}
-            loading={loadingRepos}
-            error={reposError}
-          />
+        <div className="cc-pr-settings-tabs" role="tablist" aria-label="Разделы настроек">
+          {tabs.map((tab) => {
+            const active = activeTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                id={`cc-pr-settings-tab-${tab.id}`}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                aria-controls="cc-pr-settings-tabpanel"
+                className={`cc-pr-settings-tab ${active ? 'is-active' : ''}`}
+                onClick={() => setActiveTab(tab.id)}
+              >
+                <span>{tab.label}</span>
+                {tab.count > 0 && <span className="cc-pr-settings-tab-count">{tab.count}</span>}
+              </button>
+            );
+          })}
+        </div>
 
-          <RepoMultiPicker
-            title={`3. Репозитории тестов для бейджей в ${formatRepoRef(targetRepo)}`}
-            description="Если у PR на вкладке Mine и у PR (active/completed) в выбранном репозитории общая Story (с учётом родителя у Task/Bug), в строке появится бейдж-ссылка."
-            emptyNote="Для этого репозитория бейджи тестов отключены"
-            placeholder="Поиск репозитория тестов..."
-            groupLabel="Репозитории тестов"
-            repos={filteredTestLinkRepos}
-            selected={selectedTestRepos}
-            search={testLinkSearch}
-            onSearchChange={setTestLinkSearch}
-            onChange={updateTargetTestLinks}
-            loading={loadingRepos}
-            error={reposError}
-          />
-
-          <section className="cc-pr-settings-section">
-            <h3 className="cc-pr-settings-section-title">
-              {`4. Test Plans для бейджей в ${formatRepoRef(targetRepo)}`}
-            </h3>
-            <p className="cc-pr-settings-section-desc">
-              Выберите проекты — расширение само возьмёт самый новый активный план (для сьютов) и
-              покажет сьюты найденных тест-кейсов из этого проекта.
-            </p>
-            <div className="cc-pr-settings-selected">
-              {selectedTestPlanProjects.length === 0 ? (
-                <span className="cc-pr-settings-empty-note">
-                  Для этого репозитория бейджи Test Plans отключены
-                </span>
-              ) : (
-                selectedTestPlanProjects.map((project) => (
-                  <span key={project.toLowerCase()} className="cc-pr-settings-chip">
-                    <span>{project}</span>
-                    <button
-                      type="button"
-                      className="cc-pr-settings-chip-remove"
-                      title="Удалить"
-                      aria-label={`Удалить ${project}`}
-                      onClick={() => toggleTestPlanProject(project)}
-                    >
-                      ×
-                    </button>
-                  </span>
-                ))
-              )}
-            </div>
-            <div className="cc-pr-settings-picker">
-              <input
-                type="text"
-                className="cc-pr-settings-input"
-                placeholder="Поиск проекта..."
-                value={testPlanProjectSearch}
-                onChange={(e) => setTestPlanProjectSearch(e.target.value)}
+        <div
+          id="cc-pr-settings-tabpanel"
+          className="cc-pr-settings-body"
+          role="tabpanel"
+          aria-labelledby={`cc-pr-settings-tab-${activeTab}`}
+        >
+          {activeTab === 'sections' && (
+            <section className="cc-pr-settings-section">
+              <p className="cc-pr-settings-section-desc">
+                Добавит на вкладку <strong>Mine</strong> отдельные блоки с активными PR из выбранных
+                репозиториев.
+              </p>
+              <SectionsPreview firstRepo={selectedSources[0]} />
+              <ChecklistPicker
+                items={filteredSourceRepos}
+                selected={selectedSources}
+                getKey={repoKey}
+                getLabel={formatRepoRef}
+                search={sourceSearch}
+                onSearchChange={setSourceSearch}
+                onToggle={(repo) =>
+                  setDraft((prev) =>
+                    withRepoSources(
+                      prev,
+                      targetRepo,
+                      toggleByKey(getSourcesForRepo(targetRepo, prev), repo, repoKey),
+                    ),
+                  )
+                }
+                onClear={() => setDraft((prev) => withRepoSources(prev, targetRepo, []))}
+                placeholder="Поиск репозитория..."
+                groupLabel="Репозитории для дополнительных секций"
+                emptySelectedText="Выключено — выберите репозитории ниже"
+                loading={loadingRepos}
+                error={reposError}
               />
-              {renderRepoStatus() ?? (
-                <div className="cc-pr-settings-repo-list" role="group" aria-label="Проекты Test Plans">
-                  {filteredProjects.length === 0 ? (
-                    <div className="cc-pr-settings-list-status">Ничего не найдено</div>
-                  ) : (
-                    filteredProjects.map((project) => {
-                      const checked = selectedTestPlanProjects.some(
-                        (p) => p.toLowerCase() === project.toLowerCase(),
-                      );
-                      return (
-                        <label key={project.toLowerCase()} className="cc-pr-settings-repo-item">
-                          <input
-                            type="checkbox"
-                            checked={checked}
-                            onChange={() => toggleTestPlanProject(project)}
-                          />
-                          <span className="cc-pr-settings-repo-name">{project}</span>
-                        </label>
-                      );
-                    })
-                  )}
-                </div>
-              )}
-            </div>
-          </section>
+            </section>
+          )}
+
+          {activeTab === 'test-prs' && (
+            <section className="cc-pr-settings-section">
+              <p className="cc-pr-settings-section-desc">
+                Если у вашего PR и PR в выбранном репозитории общая <strong>Story</strong> (или
+                родитель Task/Bug), рядом появится ссылка на PR с тестами.
+              </p>
+              <TestPrBadgesPreview />
+              <ChecklistPicker
+                items={filteredTestLinkRepos}
+                selected={selectedTestRepos}
+                getKey={repoKey}
+                getLabel={formatRepoRef}
+                search={testLinkSearch}
+                onSearchChange={setTestLinkSearch}
+                onToggle={(repo) =>
+                  setDraft((prev) =>
+                    withRepoTestLinks(
+                      prev,
+                      targetRepo,
+                      toggleByKey(getTestLinkReposForRepo(targetRepo, prev), repo, repoKey),
+                    ),
+                  )
+                }
+                onClear={() => setDraft((prev) => withRepoTestLinks(prev, targetRepo, []))}
+                placeholder="Поиск репозитория с тестами..."
+                groupLabel="Репозитории тестов"
+                emptySelectedText="Выключено — выберите репозитории с тестами ниже"
+                loading={loadingRepos}
+                error={reposError}
+              />
+            </section>
+          )}
+
+          {activeTab === 'test-plans' && (
+            <section className="cc-pr-settings-section">
+              <p className="cc-pr-settings-section-desc">
+                Покажет рядом с PR ссылки на сьюты в <strong>Test Plans</strong> из выбранных
+                проектов.
+              </p>
+              <TestPlanBadgesPreview firstProject={selectedTestPlanProjects[0]} />
+              <ChecklistPicker
+                items={filteredProjects}
+                selected={selectedTestPlanProjects}
+                getKey={projectKey}
+                getLabel={projectLabel}
+                search={testPlanProjectSearch}
+                onSearchChange={setTestPlanProjectSearch}
+                onToggle={(project) =>
+                  setDraft((prev) =>
+                    withRepoTestPlanProjects(
+                      prev,
+                      targetRepo,
+                      toggleByKey(getTestPlanProjectsForRepo(targetRepo, prev), project, projectKey),
+                    ),
+                  )
+                }
+                onClear={() => setDraft((prev) => withRepoTestPlanProjects(prev, targetRepo, []))}
+                placeholder="Поиск проекта..."
+                groupLabel="Проекты Test Plans"
+                emptySelectedText="Выключено — выберите проекты ниже"
+                loading={loadingRepos}
+                error={reposError}
+              />
+            </section>
+          )}
         </div>
 
         <div className="cc-pr-settings-footer">
-          <button
-            type="button"
-            className="bolt-button enabled bolt-focus-treatment"
-            onClick={onClose}
-          >
-            <span className="bolt-button-text body-m">Отмена</span>
-          </button>
-          <button
-            type="button"
-            className="bolt-button enabled primary bolt-focus-treatment"
-            onClick={handleSave}
-          >
-            <span className="bolt-button-text body-m">Сохранить</span>
-          </button>
+          <div className="cc-pr-settings-footer-status">
+            {isDirty ? 'Есть несохранённые изменения' : ''}
+          </div>
+          <div className="cc-pr-settings-footer-actions">
+            <button
+              type="button"
+              className="bolt-button enabled bolt-focus-treatment"
+              onClick={onClose}
+            >
+              <span className="bolt-button-text body-m">Отмена</span>
+            </button>
+            <button
+              type="button"
+              className="bolt-button enabled primary bolt-focus-treatment"
+              onClick={handleSave}
+            >
+              <span className="bolt-button-text body-m">Сохранить</span>
+            </button>
+          </div>
         </div>
       </div>
     </div>

@@ -61,14 +61,12 @@ function createTestBadge(pr: MatchedTestPr): HTMLButtonElement {
   const href = buildPrHref(pr);
   const badge = document.createElement('button');
   badge.type = 'button';
-  badge.className = `${TEST_LINK_BADGE_CLASS} is-${pr.status}${pr.isDraft ? ' is-draft' : ''}`;
+  badge.className = `${TEST_LINK_BADGE_CLASS} is-test-pr${pr.isDraft ? ' is-draft' : ''}`;
   badge.title = buildBadgeTitle(pr);
 
   const icon = document.createElement('span');
   icon.setAttribute('aria-hidden', 'true');
-  icon.className = `fabric-icon ${
-    pr.status === 'completed' ? 'ms-Icon--Completed' : 'ms-Icon--TestBeaker'
-  }`;
+  icon.className = 'fabric-icon ms-Icon--TestBeaker';
 
   const text = document.createElement('span');
   text.textContent = `!${pr.pullRequestId}`;

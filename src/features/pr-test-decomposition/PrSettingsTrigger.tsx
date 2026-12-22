@@ -15,8 +15,8 @@ export function PrSettingsTrigger({ collection, currentRepo }: PrSettingsTrigger
     <>
       <button
         type="button"
-        title="Настройки дополнительных секций PR"
-        aria-label="Настройки дополнительных секций PR"
+        title="Настройки списка PR"
+        aria-label="Настройки списка PR"
         className="cc-pr-settings-trigger bolt-button bolt-icon-button enabled subtle icon-only bolt-focus-treatment"
         onClick={() => setOpen(true)}
       >
