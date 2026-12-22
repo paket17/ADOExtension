@@ -1,14 +1,16 @@
 import { useEffect, useMemo, useState } from 'react';
-import { fetchCollectionRepositories } from '../../tfs/api';
+import { getCollectionRepositoriesCached } from './test-pr-links';
 import {
   formatRepoRef,
   getSourcesForRepo,
+  getTestLinkReposForRepo,
   isSameRepo,
   loadPrExtraSettings,
   parseRepoInput,
   repoKey,
   savePrExtraSettings,
   withRepoSources,
+  withRepoTestLinks,
   type PrExtraSectionsSettings,
   type RepoRef,
 } from './settings';
@@ -26,6 +28,95 @@ function toggleRepoInList(list: readonly RepoRef[], target: RepoRef): RepoRef[] 
   return exists ? list.filter((item) => !isSameRepo(item, target)) : [...list, target];
 }
 
+function RepoMultiPicker({
+  title,
+  description,
+  emptyNote,
+  placeholder,
+  groupLabel,
+  repos,
+  selected,
+  search,
+  onSearchChange,
+  onChange,
+  loading,
+  error,
+}: {
+  title: string;
+  description: string;
+  emptyNote: string;
+  placeholder: string;
+  groupLabel: string;
+  repos: readonly RepoRef[];
+  selected: readonly RepoRef[];
+  search: string;
+  onSearchChange: (value: string) => void;
+  onChange: (next: readonly RepoRef[]) => void;
+  loading: boolean;
+  error: string | null;
+}) {
+  const selectedKeys = useMemo(() => new Set(selected.map(repoKey)), [selected]);
+
+  return (
+    <section className="cc-pr-settings-section">
+      <h3 className="cc-pr-settings-section-title">{title}</h3>
+      <p className="cc-pr-settings-section-desc">{description}</p>
+
+      {selected.length > 0 ? (
+        <div className="cc-pr-settings-chips">
+          {selected.map((repo) => (
+            <span key={repoKey(repo)} className="cc-pr-settings-chip">
+              <span>{formatRepoRef(repo)}</span>
+              <button
+                type="button"
+                aria-label={`Удалить ${formatRepoRef(repo)}`}
+                className="cc-pr-settings-chip-remove"
+                onClick={() => onChange(toggleRepoInList(selected, repo))}
+              >
+                ×
+              </button>
+            </span>
+          ))}
+        </div>
+      ) : (
+        <div className="cc-pr-settings-empty-note">{emptyNote}</div>
+      )}
+
+      <div className="cc-pr-settings-picker">
+        <input
+          type="search"
+          value={search}
+          placeholder={placeholder}
+          className="cc-pr-settings-input"
+          onChange={(e) => onSearchChange(e.target.value)}
+        />
+
+        {!loading && !error && (
+          <div className="cc-pr-settings-repo-list" role="group" aria-label={groupLabel}>
+            {repos.length === 0 ? (
+              <div className="cc-pr-settings-list-status">Ничего не найдено</div>
+            ) : (
+              repos.map((repo) => {
+                const key = repoKey(repo);
+                return (
+                  <label key={key} className="cc-pr-settings-repo-item">
+                    <input
+                      type="checkbox"
+                      checked={selectedKeys.has(key)}
+                      onChange={() => onChange(toggleRepoInList(selected, repo))}
+                    />
+                    <span className="cc-pr-settings-repo-name">{formatRepoRef(repo)}</span>
+                  </label>
+                );
+              })
+            )}
+          </div>
+        )}
+      </div>
+    </section>
+  );
+}
+
 export function PrSettingsModal({ collection, currentRepo, onClose }: PrSettingsModalProps) {
   const [draft, setDraft] = useState<PrExtraSectionsSettings>(() => loadPrExtraSettings());
   const [targetRepo, setTargetRepo] = useState<RepoRef>(currentRepo);
@@ -39,6 +130,7 @@ export function PrSettingsModal({ collection, currentRepo, onClose }: PrSettings
 
   const [targetSearch, setTargetSearch] = useState('');
   const [sourceSearch, setSourceSearch] = useState('');
+  const [testLinkSearch, setTestLinkSearch] = useState('');
 
   useEffect(() => {
     function handleKeyDown(event: KeyboardEvent) {
@@ -55,7 +147,7 @@ export function PrSettingsModal({ collection, currentRepo, onClose }: PrSettings
     setLoadingRepos(true);
     setReposError(null);
 
-    fetchCollectionRepositories(collection)
+    getCollectionRepositoriesCached(collection)
       .then((repos) => {
         if (cancelled) return;
         const mapped: RepoRef[] = repos
@@ -80,9 +172,9 @@ export function PrSettingsModal({ collection, currentRepo, onClose }: PrSettings
     () => getSourcesForRepo(targetRepo, draft),
     [targetRepo, draft],
   );
-  const selectedSourceKeys = useMemo(
-    () => new Set(selectedSources.map(repoKey)),
-    [selectedSources],
+  const selectedTestRepos = useMemo(
+    () => getTestLinkReposForRepo(targetRepo, draft),
+    [targetRepo, draft],
   );
 
   const targetOptionsMap = useMemo(() => {
@@ -93,11 +185,15 @@ export function PrSettingsModal({ collection, currentRepo, onClose }: PrSettings
       const parsed = parseRepoInput(key);
       if (parsed) map.set(repoKey(parsed), parsed);
     }
+    for (const key of Object.keys(draft.testLinkRules)) {
+      const parsed = parseRepoInput(key);
+      if (parsed) map.set(repoKey(parsed), parsed);
+    }
     for (const repo of availableRepos) {
       map.set(repoKey(repo), repo);
     }
     return map;
-  }, [availableRepos, currentRepo, targetRepo, draft.rules]);
+  }, [availableRepos, currentRepo, targetRepo, draft.rules, draft.testLinkRules]);
 
   const targetOptions = useMemo(() => {
     return Array.from(targetOptionsMap.values()).sort((a, b) =>
@@ -112,26 +208,42 @@ export function PrSettingsModal({ collection, currentRepo, onClose }: PrSettings
   }, [targetOptions, targetSearch]);
 
   const configuredTargets = useMemo(() => {
-    return Object.entries(draft.rules)
-      .map(([key, sources]) => {
+    const keys = new Set([...Object.keys(draft.rules), ...Object.keys(draft.testLinkRules)]);
+    return Array.from(keys)
+      .map((key) => {
         const parsed = parseRepoInput(key);
         const repo = parsed ? (targetOptionsMap.get(repoKey(parsed)) ?? parsed) : null;
-        return { repo, count: sources.length };
+        const count =
+          (draft.rules[key]?.length ?? 0) + (draft.testLinkRules[key]?.length ?? 0);
+        return { repo, count };
       })
       .filter((item): item is { repo: RepoRef; count: number } => Boolean(item.repo));
-  }, [draft.rules, targetOptionsMap]);
+  }, [draft.rules, draft.testLinkRules, targetOptionsMap]);
 
-  const filteredSourceRepos = useMemo(() => {
-    const query = sourceSearch.trim().toLowerCase();
+  const filterCandidateRepos = (queryRaw: string) => {
+    const query = queryRaw.trim().toLowerCase();
     return availableRepos.filter((repo) => {
       if (isSameRepo(repo, targetRepo)) return false;
       if (!query) return true;
       return formatRepoRef(repo).toLowerCase().includes(query);
     });
-  }, [availableRepos, sourceSearch, targetRepo]);
+  };
+
+  const filteredSourceRepos = useMemo(
+    () => filterCandidateRepos(sourceSearch),
+    [availableRepos, sourceSearch, targetRepo],
+  );
+  const filteredTestLinkRepos = useMemo(
+    () => filterCandidateRepos(testLinkSearch),
+    [availableRepos, testLinkSearch, targetRepo],
+  );
 
   function updateTargetSources(nextSources: readonly RepoRef[]) {
     setDraft((prev) => withRepoSources(prev, targetRepo, nextSources));
+  }
+
+  function updateTargetTestLinks(nextRepos: readonly RepoRef[]) {
+    setDraft((prev) => withRepoTestLinks(prev, targetRepo, nextRepos));
   }
 
   function handleSave() {
@@ -179,6 +291,8 @@ export function PrSettingsModal({ collection, currentRepo, onClose }: PrSettings
         </div>
 
         <div className="cc-pr-settings-body">
+          {renderRepoStatus()}
+
           <section className="cc-pr-settings-section">
             <div className="cc-pr-settings-section-head">
               <h3 className="cc-pr-settings-section-title">
@@ -226,7 +340,6 @@ export function PrSettingsModal({ collection, currentRepo, onClose }: PrSettings
                 onChange={(e) => setTargetSearch(e.target.value)}
               />
 
-              {renderRepoStatus()}
               {!loadingRepos && (
                 <div
                   className="cc-pr-settings-repo-list cc-pr-settings-repo-list-compact"
@@ -263,77 +376,35 @@ export function PrSettingsModal({ collection, currentRepo, onClose }: PrSettings
             </div>
           </section>
 
-          <section className="cc-pr-settings-section">
-            <h3 className="cc-pr-settings-section-title">
-              2. Что показывать в {formatRepoRef(targetRepo)}
-            </h3>
-            <p className="cc-pr-settings-section-desc">
-              Выберите один или несколько репозиториев — каждый появится отдельной секцией на
-              вкладке Mine.
-            </p>
+          <RepoMultiPicker
+            title={`2. Что показывать в ${formatRepoRef(targetRepo)}`}
+            description="Выберите один или несколько репозиториев — каждый появится отдельной секцией на вкладке Mine."
+            emptyNote="Для этого репозитория дополнительные секции отключены"
+            placeholder="Поиск по репозиториям коллекции..."
+            groupLabel="Репозитории-источники"
+            repos={filteredSourceRepos}
+            selected={selectedSources}
+            search={sourceSearch}
+            onSearchChange={setSourceSearch}
+            onChange={updateTargetSources}
+            loading={loadingRepos}
+            error={reposError}
+          />
 
-            {selectedSources.length > 0 ? (
-              <div className="cc-pr-settings-chips">
-                {selectedSources.map((repo) => (
-                  <span key={repoKey(repo)} className="cc-pr-settings-chip">
-                    <span>{formatRepoRef(repo)}</span>
-                    <button
-                      type="button"
-                      aria-label={`Удалить ${formatRepoRef(repo)}`}
-                      className="cc-pr-settings-chip-remove"
-                      onClick={() => updateTargetSources(toggleRepoInList(selectedSources, repo))}
-                    >
-                      ×
-                    </button>
-                  </span>
-                ))}
-              </div>
-            ) : (
-              <div className="cc-pr-settings-empty-note">
-                Для этого репозитория дополнительные секции отключены
-              </div>
-            )}
-
-            <div className="cc-pr-settings-picker">
-              <input
-                type="search"
-                value={sourceSearch}
-                placeholder="Поиск по репозиториям коллекции..."
-                className="cc-pr-settings-input"
-                onChange={(e) => setSourceSearch(e.target.value)}
-              />
-
-              {renderRepoStatus()}
-              {!loadingRepos && !reposError && (
-                <div
-                  className="cc-pr-settings-repo-list"
-                  role="group"
-                  aria-label="Репозитории-источники"
-                >
-                  {filteredSourceRepos.length === 0 ? (
-                    <div className="cc-pr-settings-list-status">Ничего не найдено</div>
-                  ) : (
-                    filteredSourceRepos.map((repo) => {
-                      const key = repoKey(repo);
-                      const checked = selectedSourceKeys.has(key);
-                      return (
-                        <label key={key} className="cc-pr-settings-repo-item">
-                          <input
-                            type="checkbox"
-                            checked={checked}
-                            onChange={() =>
-                              updateTargetSources(toggleRepoInList(selectedSources, repo))
-                            }
-                          />
-                          <span className="cc-pr-settings-repo-name">{formatRepoRef(repo)}</span>
-                        </label>
-                      );
-                    })
-                  )}
-                </div>
-              )}
-            </div>
-          </section>
+          <RepoMultiPicker
+            title={`3. Репозитории тестов для бейджей в ${formatRepoRef(targetRepo)}`}
+            description="Если у PR на вкладке Mine и у PR (active/completed) в выбранном репозитории общая Story (с учётом родителя у Task/Bug), в строке появится бейдж-ссылка."
+            emptyNote="Для этого репозитория бейджи тестов отключены"
+            placeholder="Поиск репозитория тестов..."
+            groupLabel="Репозитории тестов"
+            repos={filteredTestLinkRepos}
+            selected={selectedTestRepos}
+            search={testLinkSearch}
+            onSearchChange={setTestLinkSearch}
+            onChange={updateTargetTestLinks}
+            loading={loadingRepos}
+            error={reposError}
+          />
         </div>
 
         <div className="cc-pr-settings-footer">

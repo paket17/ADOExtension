@@ -2,11 +2,15 @@ import { describe, expect, it } from 'vitest';
 import {
   DEFAULT_PR_EXTRA_SETTINGS,
   getSourcesForRepo,
+  getTestLinkReposForRepo,
   getVisibleSourceRepos,
+  getVisibleTestLinkRepos,
   loadPrExtraSettings,
   parseRepoInput,
+  PR_SETTINGS_STORAGE_KEY,
   savePrExtraSettings,
   withRepoSources,
+  withRepoTestLinks,
 } from '../src/features/pr-test-decomposition/settings';
 
 function createMemoryStorage(): Storage {
@@ -102,6 +106,30 @@ describe('pr-test-decomposition/settings', () => {
     );
     settings = withRepoSources(settings, { project: 'Web', repository: 'frontend' }, []);
 
-    expect(settings).toEqual({ rules: {} });
+    expect(settings).toEqual({ rules: {}, testLinkRules: {} });
+  });
+
+  it('stores testLinkRules independently and stays backward compatible with legacy JSON', () => {
+    const storage = createMemoryStorage();
+    storage.setItem(
+      PR_SETTINGS_STORAGE_KEY,
+      JSON.stringify({ rules: { 'Web/frontend': [{ project: 'Tools', repository: 'extra' }] } }),
+    );
+
+    const legacyLoaded = loadPrExtraSettings(storage);
+    expect(legacyLoaded.testLinkRules).toEqual({});
+
+    const updated = withRepoTestLinks(legacyLoaded, { project: 'Web', repository: 'frontend' }, [
+      { project: 'Tools', repository: 'test-decomposition' },
+      { project: 'Web', repository: 'frontend' },
+      { project: 'tools', repository: 'TEST-DECOMPOSITION' },
+    ]);
+    savePrExtraSettings(updated, storage);
+
+    const reloaded = loadPrExtraSettings(storage);
+    expect(getTestLinkReposForRepo({ project: 'web', repository: 'FRONTEND' }, reloaded)).toEqual([
+      { project: 'Tools', repository: 'test-decomposition' },
+    ]);
+    expect(getVisibleTestLinkRepos({ project: 'Other', repository: 'repo' }, reloaded)).toEqual([]);
   });
 });

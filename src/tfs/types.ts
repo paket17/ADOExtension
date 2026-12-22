@@ -80,6 +80,7 @@ export interface GitPullRequestLabel {
 export interface GitPullRequest {
   pullRequestId: number;
   title: string;
+  status?: string;
   isDraft?: boolean;
   creationDate?: string;
   sourceRefName?: string;
@@ -87,6 +88,22 @@ export interface GitPullRequest {
   createdBy?: TfsIdentity;
   reviewers?: PrReviewer[];
   labels?: GitPullRequestLabel[];
+}
+
+export type PullRequestStatus = 'active' | 'completed';
+
+export interface PrArtifactRef {
+  projectId: string;
+  repositoryId: string;
+  pullRequestId: number;
+}
+
+export interface WorkItemMeta {
+  id: number;
+  type: string;
+  parentId: number | null;
+  childIds?: number[];
+  prRefs?: PrArtifactRef[];
 }
 
 export interface PrThreadsSummary {

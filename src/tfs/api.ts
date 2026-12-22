@@ -2,10 +2,12 @@ import { collectionUrl } from './context';
 import type {
   GitPullRequest,
   GitRepositoryInfo,
+  PrArtifactRef,
   PrReviewer,
   PrThreadsSummary,
   PrUrlParams,
   TfsIdentity,
+  WorkItemMeta,
 } from './types';
 
 interface WorkItemsResponse {
@@ -72,7 +74,7 @@ export async function fetchAssignedPullRequests(
     'searchCriteria.reviewerId': reviewerId,
     'api-version': '6.0',
   });
-  const url = `/${collection}/${project}/_apis/git/repositories/${repository}/pullrequests?${params.toString()}`;
+  const url = `/${encodeURIComponent(collection)}/${encodeURIComponent(project)}/_apis/git/repositories/${encodeURIComponent(repository)}/pullrequests?${params.toString()}`;
 
   const res = await fetch(url);
   if (!res.ok) throw new Error(`HTTP ${res.status} при получении списка PR`);
@@ -177,6 +179,119 @@ export async function fetchWorkItemStepsXml(
     if (xml) {
       result.set(item.id, xml);
     }
+  }
+
+  return result;
+}
+
+export async function fetchPrWorkItemIds(
+  collection: string,
+  project: string,
+  repository: string,
+  pullRequestId: number,
+): Promise<number[]> {
+  const url = `/${encodeURIComponent(collection)}/${encodeURIComponent(project)}/_apis/git/repositories/${encodeURIComponent(repository)}/pullrequests/${pullRequestId}/workitems?api-version=6.0`;
+  const res = await fetch(url);
+  if (!res.ok) throw new Error(`HTTP ${res.status} при получении задач PR #${pullRequestId}`);
+
+  const data = (await res.json()) as { value?: Array<{ id?: string | number }> };
+  return (data.value ?? [])
+    .map((item) => Number.parseInt(String(item.id ?? ''), 10))
+    .filter((id) => Number.isInteger(id) && id > 0);
+}
+
+interface WorkItemsRelationsResponse {
+  value?: Array<{
+    id: number;
+    fields?: {
+      'System.WorkItemType'?: string;
+    };
+    relations?: Array<{
+      rel?: string;
+      url?: string;
+    }>;
+  } | null>;
+}
+
+export function extractWorkItemIdFromUrl(url?: string): number | null {
+  if (!url) return null;
+  const match = url.match(/\/workitems\/(\d+)(?:[/?#]|$)/i);
+  if (!match?.[1]) return null;
+  const id = Number.parseInt(match[1], 10);
+  return Number.isInteger(id) && id > 0 ? id : null;
+}
+
+export function parsePullRequestArtifactUrl(url?: string): PrArtifactRef | null {
+  if (!url) return null;
+  const decoded = (() => {
+    try {
+      return decodeURIComponent(url);
+    } catch {
+      return url;
+    }
+  })();
+  const match = decoded.match(/^vstfs:\/\/\/Git\/PullRequestId\/([^/]+)\/([^/]+)\/(\d+)$/i);
+  if (!match?.[1] || !match[2] || !match[3]) return null;
+  const pullRequestId = Number.parseInt(match[3], 10);
+  if (!Number.isInteger(pullRequestId) || pullRequestId <= 0) return null;
+  return {
+    projectId: match[1],
+    repositoryId: match[2],
+    pullRequestId,
+  };
+}
+
+export async function fetchPullRequestById(
+  collection: string,
+  project: string,
+  repository: string,
+  pullRequestId: number,
+): Promise<GitPullRequest> {
+  const url = `/${encodeURIComponent(collection)}/${encodeURIComponent(project)}/_apis/git/repositories/${encodeURIComponent(repository)}/pullrequests/${pullRequestId}?api-version=6.0`;
+  const res = await fetch(url);
+  if (!res.ok) throw new Error(`HTTP ${res.status} при получении PR #${pullRequestId}`);
+  return (await res.json()) as GitPullRequest;
+}
+
+export async function fetchWorkItemsWithRelations(
+  ids: readonly number[],
+): Promise<Map<number, WorkItemMeta>> {
+  const result = new Map<number, WorkItemMeta>();
+  if (ids.length === 0) return result;
+
+  // В TFS API 6.0 нельзя сочетать fields и $expand=relations (возвращает 400)
+  const url =
+    `${collectionUrl()}/_apis/wit/workitems?ids=${ids.join(',')}` +
+    '&$expand=relations&errorPolicy=omit&api-version=6.0';
+
+  const res = await fetch(url);
+  if (!res.ok) throw new Error(`HTTP ${res.status} при запросе связей workitems`);
+
+  const data = (await res.json()) as WorkItemsRelationsResponse;
+  for (const item of data.value ?? []) {
+    if (!item) continue;
+    const relations = item.relations ?? [];
+    const parentRel = relations.find((r) => r.rel === 'System.LinkTypes.Hierarchy-Reverse');
+    const childIds: number[] = [];
+    const prRefs: PrArtifactRef[] = [];
+
+    for (const rel of relations) {
+      if (rel.rel === 'System.LinkTypes.Hierarchy-Forward') {
+        const childId = extractWorkItemIdFromUrl(rel.url);
+        if (childId !== null) childIds.push(childId);
+      } else if (rel.rel === 'ArtifactLink') {
+        const prRef = parsePullRequestArtifactUrl(rel.url);
+        if (prRef) prRefs.push(prRef);
+      }
+    }
+
+    result.set(item.id, {
+      id: item.id,
+      type: item.fields?.['System.WorkItemType'] ?? '',
+      parentId: extractWorkItemIdFromUrl(parentRel?.url),
+      childIds,
+      prRefs,
+    });
   }
 
   return result;

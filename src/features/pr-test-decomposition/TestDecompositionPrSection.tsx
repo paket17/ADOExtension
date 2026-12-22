@@ -7,6 +7,7 @@ import {
   getIdentityAvatarUrl,
   getReviewerVoteMeta,
   loadCollapsedState,
+  mapWithConcurrency,
   saveCollapsedState,
   stripRefsPrefix,
 } from './utils';
@@ -35,26 +36,6 @@ const INITIAL_STATE: PrSectionState = {
 };
 
 const THREADS_CONCURRENCY = 5;
-
-async function mapWithConcurrency<T, R>(
-  items: readonly T[],
-  limit: number,
-  mapper: (item: T) => Promise<R>,
-): Promise<R[]> {
-  const results = new Array<R>(items.length);
-  let nextIndex = 0;
-
-  async function worker() {
-    while (nextIndex < items.length) {
-      const current = nextIndex++;
-      results[current] = await mapper(items[current]!);
-    }
-  }
-
-  const workers = Array.from({ length: Math.min(limit, items.length) }, () => worker());
-  await Promise.all(workers);
-  return results;
-}
 
 function ReviewerAvatar({ reviewer }: { reviewer: PrReviewer }) {
   const displayName = reviewer.displayName ?? 'Reviewer';
@@ -113,8 +94,7 @@ function PrRow({
   const prHref = `/${collection}/${targetProject}/_git/${targetRepository}/pullrequest/${pr.pullRequestId}`;
 
   return (
-    <a
-      href={prHref}
+    <tr
       role="row"
       aria-rowindex={index + 1}
       aria-setsize={total}
@@ -122,6 +102,28 @@ function PrRow({
         index === 0 ? ' first-row' : ''
       }`}
       tabIndex={index === 0 ? 0 : -1}
+      onClick={(e) => {
+        if ((e.target as Element | null)?.closest('a')) return;
+        if (window.getSelection()?.toString()) return;
+        if (e.ctrlKey || e.metaKey) {
+          window.open(prHref, '_blank', 'noopener');
+          return;
+        }
+        window.location.href = prHref;
+      }}
+      onAuxClick={(e) => {
+        if ((e.target as Element | null)?.closest('a')) return;
+        if (e.button === 1) {
+          e.preventDefault();
+          window.open(prHref, '_blank', 'noopener');
+        }
+      }}
+      onKeyDown={(e) => {
+        if ((e.target as Element | null)?.closest('a')) return;
+        if (e.key === 'Enter') {
+          window.location.href = prHref;
+        }
+      }}
     >
       <td
         aria-hidden="true"
@@ -156,7 +158,9 @@ function PrRow({
       >
         <div className="bolt-table-cell-content flex-column">
           <div className="bolt-table-two-line-cell-item flex-row scroll-hidden">
-            <div className="body-l flex-self-center text-ellipsis">{pr.title}</div>
+            <a href={prHref} className="body-l flex-self-center text-ellipsis cc-pr-td-title-link">
+              {pr.title}
+            </a>
             {activeLabels.length > 0 && (
               <div style={{ overflow: 'hidden' }}>
                 <div className="margin-left-8 bolt-pill-group flex-row overflow-fade">
@@ -259,7 +263,7 @@ function PrRow({
         className="bolt-table-cell-compact bolt-table-cell bolt-list-cell bolt-table-spacer-cell"
         role="presentation"
       />
-    </a>
+    </tr>
   );
 }
 

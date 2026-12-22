@@ -5,6 +5,7 @@ export interface RepoRef {
 
 export interface PrExtraSectionsSettings {
   rules: Record<string, RepoRef[]>;
+  testLinkRules: Record<string, RepoRef[]>;
 }
 
 export const PR_SETTINGS_STORAGE_KEY = 'ado-ext:pr-extra-sections:v2';
@@ -12,6 +13,7 @@ export const PR_SETTINGS_CHANGED_EVENT = 'ado-ext:pr-settings-changed';
 
 export const DEFAULT_PR_EXTRA_SETTINGS: PrExtraSectionsSettings = {
   rules: {},
+  testLinkRules: {},
 };
 
 const GIT_URL_PATH_REGEX = /\/[^/]+\/([^/]+)\/_git\/([^/?#]+)/i;
@@ -119,6 +121,7 @@ export function loadPrExtraSettings(storage?: Storage): PrExtraSectionsSettings 
     const parsed = JSON.parse(raw) as Partial<PrExtraSectionsSettings>;
     return {
       rules: normalizeRules(parsed.rules),
+      testLinkRules: normalizeRules(parsed.testLinkRules),
     };
   } catch {
     return DEFAULT_PR_EXTRA_SETTINGS;
@@ -131,6 +134,7 @@ export function savePrExtraSettings(
 ): PrExtraSectionsSettings {
   const normalized: PrExtraSectionsSettings = {
     rules: normalizeRules(settings.rules),
+    testLinkRules: normalizeRules(settings.testLinkRules),
   };
 
   const target = getStorage(storage);
@@ -149,6 +153,24 @@ export function savePrExtraSettings(
   return normalized;
 }
 
+function updateRuleMap(
+  map: Record<string, RepoRef[]>,
+  targetRepo: RepoRef,
+  repos: readonly RepoRef[],
+): Record<string, RepoRef[]> {
+  const key = repoKey(targetRepo);
+  const cleaned = dedupeRepos(repos).filter((repo) => !isSameRepo(repo, targetRepo));
+  const next = { ...map };
+
+  if (cleaned.length === 0) {
+    delete next[key];
+  } else {
+    next[key] = cleaned;
+  }
+
+  return next;
+}
+
 export function getSourcesForRepo(
   targetRepo: RepoRef,
   settings: PrExtraSectionsSettings,
@@ -161,17 +183,10 @@ export function withRepoSources(
   targetRepo: RepoRef,
   sources: readonly RepoRef[],
 ): PrExtraSectionsSettings {
-  const key = repoKey(targetRepo);
-  const cleaned = dedupeRepos(sources).filter((repo) => !isSameRepo(repo, targetRepo));
-  const nextRules = { ...settings.rules };
-
-  if (cleaned.length === 0) {
-    delete nextRules[key];
-  } else {
-    nextRules[key] = cleaned;
-  }
-
-  return { rules: nextRules };
+  return {
+    ...settings,
+    rules: updateRuleMap(settings.rules, targetRepo, sources),
+  };
 }
 
 export function getVisibleSourceRepos(
@@ -179,4 +194,31 @@ export function getVisibleSourceRepos(
   settings: PrExtraSectionsSettings,
 ): RepoRef[] {
   return getSourcesForRepo(currentRepo, settings).filter((repo) => !isSameRepo(repo, currentRepo));
+}
+
+export function getTestLinkReposForRepo(
+  targetRepo: RepoRef,
+  settings: PrExtraSectionsSettings,
+): RepoRef[] {
+  return settings.testLinkRules[repoKey(targetRepo)] ?? [];
+}
+
+export function withRepoTestLinks(
+  settings: PrExtraSectionsSettings,
+  targetRepo: RepoRef,
+  testRepos: readonly RepoRef[],
+): PrExtraSectionsSettings {
+  return {
+    ...settings,
+    testLinkRules: updateRuleMap(settings.testLinkRules, targetRepo, testRepos),
+  };
+}
+
+export function getVisibleTestLinkRepos(
+  currentRepo: RepoRef,
+  settings: PrExtraSectionsSettings,
+): RepoRef[] {
+  return getTestLinkReposForRepo(currentRepo, settings).filter(
+    (repo) => !isSameRepo(repo, currentRepo),
+  );
 }
