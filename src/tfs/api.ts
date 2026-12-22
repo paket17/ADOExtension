@@ -3,6 +3,7 @@ import type {
   GitPullRequest,
   GitRepositoryInfo,
   PrArtifactRef,
+  PrArtifactStats,
   PrReviewer,
   PrThreadsSummary,
   PrUrlParams,
@@ -150,6 +151,96 @@ export async function fetchPrThreadsSummary(
   }
 
   return { commentCount, lastUpdatedDate };
+}
+
+export function parseTfsJsonDate(value?: string): string | undefined {
+  if (!value) return undefined;
+  const match = value.match(/^\/Date\((-?\d+)\)\/$/);
+  if (match?.[1]) {
+    const ms = Number.parseInt(match[1], 10);
+    if (Number.isFinite(ms)) {
+      return new Date(ms).toISOString();
+    }
+  }
+  return value;
+}
+
+const ARTIFACT_STATS_PROVIDER_ID = 'ms.vss-code-web.pullrequests-artifact-stats-data-provider';
+const ARTIFACT_STATS_KEY = 'TFS.VersionControl.PullRequestListArtifactStatsProvider.artifactStats';
+
+interface RawPrArtifactStat {
+  pullRequestArtifactId?: string;
+  lastUpdatedDate?: string;
+  commentsCount?: number;
+  threadsExist?: boolean;
+  newThreadsCount?: Record<string, number> | null;
+}
+
+interface HierarchyQueryResponse {
+  dataProviders?: {
+    [ARTIFACT_STATS_PROVIDER_ID]?: {
+      [ARTIFACT_STATS_KEY]?: RawPrArtifactStat[];
+    };
+  };
+}
+
+export async function fetchPrArtifactStats(
+  collection: string,
+  projectId: string,
+  prs: readonly GitPullRequest[],
+): Promise<Map<number, PrArtifactStats>> {
+  const result = new Map<number, PrArtifactStats>();
+  const artifactIds = prs.flatMap((pr) => {
+    const prProjectId = pr.repository?.project?.id;
+    const repoId = pr.repository?.id;
+    if (!prProjectId || !repoId) return [];
+
+    // В TFS/ADO для PR с итерациями используется ReviewId + codeReviewId, для старых — CodeReviewId + pullRequestId
+    const useReviewId = pr.supportsIterations !== false && Boolean(pr.codeReviewId);
+    const discussionArtifactId = useReviewId
+      ? `vstfs:///CodeReview/ReviewId/${prProjectId}%2F${pr.codeReviewId}`
+      : `vstfs:///CodeReview/CodeReviewId/${prProjectId}%2F${pr.pullRequestId}`;
+
+    return [
+      {
+        artifactId: `vstfs:///Git/PullRequestId/${prProjectId}%2F${repoId}%2F${pr.pullRequestId}`,
+        discussionArtifactId,
+      },
+    ];
+  });
+
+  if (artifactIds.length === 0) return result;
+
+  const url = `/${encodeURIComponent(collection)}/_apis/Contribution/HierarchyQuery/project/${encodeURIComponent(projectId)}?api-version=5.0-preview.1`;
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      contributionIds: [ARTIFACT_STATS_PROVIDER_ID],
+      dataProviderContext: {
+        properties: { artifactIds },
+      },
+    }),
+  });
+
+  if (!res.ok) throw new Error(`HTTP ${res.status} при получении статистики изменений PR`);
+
+  const data = (await res.json()) as HierarchyQueryResponse;
+  const stats = data.dataProviders?.[ARTIFACT_STATS_PROVIDER_ID]?.[ARTIFACT_STATS_KEY] ?? [];
+
+  for (const item of stats) {
+    const ref = parsePullRequestArtifactUrl(item.pullRequestArtifactId);
+    if (!ref) continue;
+
+    result.set(ref.pullRequestId, {
+      lastUpdatedDate: parseTfsJsonDate(item.lastUpdatedDate),
+      commentsCount: item.commentsCount ?? 0,
+      threadsExist: item.threadsExist ?? false,
+      newThreadsCount: item.newThreadsCount ?? null,
+    });
+  }
+
+  return result;
 }
 
 interface WorkItemStepsResponse {

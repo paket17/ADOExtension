@@ -79,15 +79,32 @@ export interface GitPullRequestLabel {
 
 export interface GitPullRequest {
   pullRequestId: number;
+  codeReviewId?: number;
+  supportsIterations?: boolean;
   title: string;
   status?: string;
   isDraft?: boolean;
   creationDate?: string;
   sourceRefName?: string;
   targetRefName?: string;
+  repository?: {
+    id?: string;
+    name?: string;
+    project?: {
+      id?: string;
+      name?: string;
+    };
+  };
   createdBy?: TfsIdentity;
   reviewers?: PrReviewer[];
   labels?: GitPullRequestLabel[];
+}
+
+export interface PrArtifactStats {
+  lastUpdatedDate?: string;
+  commentsCount: number;
+  threadsExist: boolean;
+  newThreadsCount: Record<string, number> | null;
 }
 
 export type PullRequestStatus = 'active' | 'completed';

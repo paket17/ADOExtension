@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  formatPrStatUpdates,
   formatRelativeTime,
   getIdentityAvatarUrl,
   getReviewerVoteMeta,
@@ -7,7 +8,12 @@ import {
   saveCollapsedState,
   stripRefsPrefix,
 } from '../src/features/pr-test-decomposition/utils';
-import { fetchAssignedPullRequests, fetchPrThreadsSummary } from '../src/tfs/api';
+import {
+  fetchAssignedPullRequests,
+  fetchPrArtifactStats,
+  fetchPrThreadsSummary,
+  parseTfsJsonDate,
+} from '../src/tfs/api';
 
 describe('pr-test-decomposition/utils', () => {
   it('strips refs/heads/ prefix from branch names', () => {
@@ -42,6 +48,22 @@ describe('pr-test-decomposition/utils', () => {
       'https://tfs/b.png',
     );
     expect(getIdentityAvatarUrl(undefined)).toBeUndefined();
+  });
+
+  it('formats PR stat updates matching native ADO labels', () => {
+    expect(formatPrStatUpdates(undefined)).toBeNull();
+    expect(formatPrStatUpdates(null)).toBeNull();
+    expect(formatPrStatUpdates({ '0': 0, '2': 0, '5': 0, '6': 0 })).toBeNull();
+    expect(formatPrStatUpdates({ '0': 2, '2': 2, '5': 0, '6': 0 })).toBe('2 new comments');
+    expect(formatPrStatUpdates({ '0': 1, '2': 1, '5': 0, '6': 0 })).toBe('1 new comment');
+    expect(formatPrStatUpdates({ '0': 3, '2': 2, '5': 1, '6': 0 })).toBe(
+      '2 new comments, 1 new push',
+    );
+    expect(formatPrStatUpdates({ '0': 2, '2': 0, '5': 0, '6': 2 })).toBe('2 new votes');
+    expect(formatPrStatUpdates({ '0': 3, '2': 1, '5': 0, '6': 0 })).toBe(
+      '1 new comment, 2 other changes',
+    );
+    expect(formatPrStatUpdates({ '0': 1, '2': 0, '5': 0, '6': 0 })).toBe('1 change');
   });
 
   it('persists and restores collapsed state via localStorage', () => {
@@ -141,5 +163,91 @@ describe('tfs/api fetchAssignedPullRequests', () => {
       commentCount: 2,
       lastUpdatedDate: '2026-12-18T10:30:00.000Z',
     });
+  });
+
+  it('parses ASP.NET /Date(ms)/ timestamps to ISO strings', () => {
+    expect(parseTfsJsonDate('/Date(1797941897237)/')).toBe('2026-12-22T12:18:17.237Z');
+    expect(parseTfsJsonDate('2026-12-22T12:18:17.237Z')).toBe('2026-12-22T12:18:17.237Z');
+    expect(parseTfsJsonDate(undefined)).toBeUndefined();
+  });
+
+  it('fetches PR artifact stats via HierarchyQuery and maps by pullRequestId', async () => {
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        dataProviders: {
+          'ms.vss-code-web.pullrequests-artifact-stats-data-provider': {
+            'TFS.VersionControl.PullRequestListArtifactStatsProvider.artifactStats': [
+              {
+                pullRequestArtifactId:
+                  'vstfs:///Git/PullRequestId/proj-1%2Frepo-1%2F76905',
+                lastUpdatedDate: '/Date(1797941897237)/',
+                commentsCount: 10,
+                threadsExist: true,
+                newThreadsCount: { '0': 2, '1': 0, '2': 2, '3': 1, '4': 1, '5': 0, '6': 0 },
+              },
+              {
+                pullRequestArtifactId:
+                  'vstfs:///Git/PullRequestId/proj-1%2Frepo-1%2F76906',
+                lastUpdatedDate: '/Date(1797941897237)/',
+                commentsCount: 0,
+                threadsExist: false,
+                newThreadsCount: null,
+              },
+            ],
+          },
+        },
+      }),
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const stats = await fetchPrArtifactStats('IS-Builder8', 'proj-1', [
+      {
+        pullRequestId: 76905,
+        codeReviewId: 5001,
+        supportsIterations: true,
+        title: 'PR 1',
+        repository: { id: 'repo-1', project: { id: 'proj-1' } },
+      },
+      {
+        pullRequestId: 76906,
+        codeReviewId: 5002,
+        supportsIterations: false,
+        title: 'PR 2',
+        repository: { id: 'repo-1', project: { id: 'proj-1' } },
+      },
+    ]);
+
+    expect(fetchMock).toHaveBeenCalledWith(
+      '/IS-Builder8/_apis/Contribution/HierarchyQuery/project/proj-1?api-version=5.0-preview.1',
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify({
+          contributionIds: ['ms.vss-code-web.pullrequests-artifact-stats-data-provider'],
+          dataProviderContext: {
+            properties: {
+              artifactIds: [
+                {
+                  artifactId: 'vstfs:///Git/PullRequestId/proj-1%2Frepo-1%2F76905',
+                  discussionArtifactId: 'vstfs:///CodeReview/ReviewId/proj-1%2F5001',
+                },
+                {
+                  artifactId: 'vstfs:///Git/PullRequestId/proj-1%2Frepo-1%2F76906',
+                  discussionArtifactId: 'vstfs:///CodeReview/CodeReviewId/proj-1%2F76906',
+                },
+              ],
+            },
+          },
+        }),
+      }),
+    );
+
+    expect(stats.get(76905)).toEqual({
+      lastUpdatedDate: '2026-12-22T12:18:17.237Z',
+      commentsCount: 10,
+      threadsExist: true,
+      newThreadsCount: { '0': 2, '1': 0, '2': 2, '3': 1, '4': 1, '5': 0, '6': 0 },
+    });
+    expect(stats.get(76906)?.newThreadsCount).toBeNull();
   });
 });

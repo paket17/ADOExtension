@@ -26,6 +26,39 @@ export function getReviewerVoteMeta(vote?: number): ReviewerVoteMeta | null {
   return REVIEWER_VOTE_META[vote] ?? null;
 }
 
+export function formatPrStatUpdates(newThreadsCount?: Record<string, number> | null): string | null {
+  if (!newThreadsCount) return null;
+
+  // Ключи newThreadsCount в TFS/ADO: '0' — всего, '2' — комментарии, '5' — пуши, '6' — голоса
+  const total = newThreadsCount['0'] ?? 0;
+  if (total <= 0) return null;
+
+  const newComments = newThreadsCount['2'] ?? 0;
+  const newPushes = newThreadsCount['5'] ?? 0;
+  const newVotes = newThreadsCount['6'] ?? 0;
+  const otherChanges = Math.max(0, total - newComments - newPushes - newVotes);
+
+  const parts: string[] = [];
+  if (newComments > 0) {
+    parts.push(`${newComments} new ${newComments === 1 ? 'comment' : 'comments'}`);
+  }
+  if (newPushes > 0) {
+    parts.push(`${newPushes} new ${newPushes === 1 ? 'push' : 'pushes'}`);
+  }
+  if (newVotes > 0) {
+    parts.push(`${newVotes} new ${newVotes === 1 ? 'vote' : 'votes'}`);
+  }
+  if (otherChanges > 0) {
+    parts.push(
+      parts.length > 0
+        ? `${otherChanges} other ${otherChanges === 1 ? 'change' : 'changes'}`
+        : `${otherChanges} ${otherChanges === 1 ? 'change' : 'changes'}`,
+    );
+  }
+
+  return parts.length > 0 ? parts.join(', ') : null;
+}
+
 export function formatRelativeTime(isoDate?: string, nowMs = Date.now()): string {
   if (!isoDate) return '';
 

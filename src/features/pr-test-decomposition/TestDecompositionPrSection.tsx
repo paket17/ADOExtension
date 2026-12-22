@@ -1,9 +1,14 @@
 import { useQuery } from '@tanstack/react-query';
 import { useCallback, useState } from 'react';
-import { fetchAssignedPullRequests, fetchPrThreadsSummary } from '../../tfs/api';
+import {
+  fetchAssignedPullRequests,
+  fetchPrArtifactStats,
+  fetchPrThreadsSummary,
+} from '../../tfs/api';
 import { getCurrentUserId } from '../../tfs/context';
 import type { GitPullRequest, PrReviewer, PrThreadsSummary } from '../../tfs/types';
 import {
+  formatPrStatUpdates,
   formatRelativeTime,
   getIdentityAvatarUrl,
   getReviewerVoteMeta,
@@ -22,6 +27,7 @@ export interface TestDecompositionPrSectionProps {
 interface PrRowItem {
   pr: GitPullRequest;
   summary: PrThreadsSummary;
+  newThreadsCount?: Record<string, number> | null;
 }
 
 const THREADS_CONCURRENCY = 5;
@@ -73,7 +79,10 @@ function PrRow({
   targetProject: string;
   targetRepository: string;
 }) {
-  const { pr, summary } = item;
+  const { pr, summary, newThreadsCount } = item;
+  const updatesText = formatPrStatUpdates(newThreadsCount);
+  // Как в нативном ADO: newThreadsCount === null означает, что PR ещё ни разу не открывался пользователем
+  const isMarked = newThreadsCount === null || updatesText !== null;
   const authorName = pr.createdBy?.displayName ?? 'Unknown';
   const avatarUrl = getIdentityAvatarUrl(pr.createdBy);
   const targetBranch = stripRefsPrefix(pr.targetRefName);
@@ -82,13 +91,23 @@ function PrRow({
   const activeLabels = (pr.labels ?? []).filter((l) => l.active !== false && l.name);
   const reviewers = pr.reviewers ?? [];
   const prHref = `/${collection}/${targetProject}/_git/${targetRepository}/pullrequest/${pr.pullRequestId}`;
+  const updatedNode = relativeTime ? (
+    <div title={updatedIso}>
+      Updated{' '}
+      <span className="text-ellipsis" aria-label={updatedIso}>
+        <time className="bolt-time-item white-space-nowrap" dateTime={updatedIso}>
+          {relativeTime}
+        </time>
+      </span>
+    </div>
+  ) : null;
 
   return (
     <tr
       role="row"
       aria-rowindex={index + 1}
       aria-setsize={total}
-      className={`bolt-table-row bolt-list-row single-click-activation v-align-middle selectable-text${
+      className={`${isMarked ? 'bolt-list-row-marked ' : ''}bolt-table-row bolt-list-row single-click-activation v-align-middle selectable-text${
         index === 0 ? ' first-row' : ''
       }`}
       tabIndex={index === 0 ? 0 : -1}
@@ -148,7 +167,12 @@ function PrRow({
       >
         <div className="bolt-table-cell-content flex-column">
           <div className="bolt-table-two-line-cell-item flex-row scroll-hidden">
-            <a href={prHref} className="body-l flex-self-center text-ellipsis cc-pr-td-title-link">
+            <a
+              href={prHref}
+              className={`body-l flex-self-center text-ellipsis cc-pr-td-title-link${
+                isMarked ? ' font-weight-semibold' : ''
+              }`}
+            >
               {pr.title}
             </a>
             {activeLabels.length > 0 && (
@@ -227,21 +251,25 @@ function PrRow({
       <td
         aria-colindex={5}
         data-column-index={4}
-        className="bolt-table-cell bolt-list-cell"
+        className={
+          updatesText
+            ? 'bolt-table-two-line-cell bolt-table-cell bolt-list-cell'
+            : 'bolt-table-cell bolt-list-cell'
+        }
         role="gridcell"
       >
-        <div className="bolt-table-cell-content flex-row flex-center">
-          {relativeTime && (
-            <div title={updatedIso}>
-              Updated{' '}
-              <span className="text-ellipsis" aria-label={updatedIso}>
-                <time className="bolt-time-item white-space-nowrap" dateTime={updatedIso}>
-                  {relativeTime}
-                </time>
-              </span>
+        {updatesText ? (
+          <div className="repos-pr-list-updates bolt-table-cell-content flex-column">
+            <div className="bolt-table-two-line-cell-item flex-row scroll-hidden">
+              <div className="text-ellipsis font-weight-semibold">{updatesText}</div>
             </div>
-          )}
-        </div>
+            <div className="bolt-table-two-line-cell-item flex-row scroll-hidden">
+              {updatedNode}
+            </div>
+          </div>
+        ) : (
+          <div className="bolt-table-cell-content flex-row flex-center">{updatedNode}</div>
+        )}
       </td>
       <td
         aria-colindex={6}
@@ -291,10 +319,30 @@ export function TestDecompositionPrSection({
         userId,
       );
 
+      const projectId = prs.find((pr) => pr.repository?.project?.id)?.repository?.project?.id;
+      const statsMap = projectId
+        ? await fetchPrArtifactStats(collection, projectId, prs).catch((err) => {
+            console.warn('[ado-ext:pr-test-decomposition]', err);
+            return null;
+          })
+        : null;
+
       return mapWithConcurrency(
         prs,
         THREADS_CONCURRENCY,
         async (pr): Promise<PrRowItem> => {
+          const stats = statsMap?.get(pr.pullRequestId);
+          if (stats) {
+            return {
+              pr,
+              summary: {
+                commentCount: stats.commentsCount,
+                lastUpdatedDate: stats.lastUpdatedDate ?? pr.creationDate,
+              },
+              newThreadsCount: stats.newThreadsCount,
+            };
+          }
+
           try {
             const summary = await fetchPrThreadsSummary(
               collection,
