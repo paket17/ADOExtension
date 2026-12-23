@@ -1,0 +1,48 @@
+/* Держим обёртку в потоке с нулевой шириной (margin-left: -4px гасит gap у .pr-header-branches),
+   а саму кнопку нативного размера выносим над правым краем ссылки: нет лишних пробелов и нет сдвига вёрстки. */
+.pr-secondary-title-row .repos-pr-source-branch-clipboard-button,
+.pr-secondary-title-row:hover .repos-pr-source-branch-clipboard-button {
+  position: relative;
+  display: inline-flex;
+  width: 0;
+  height: 20px;
+  margin-left: -4px;
+  visibility: hidden;
+  opacity: 0;
+  transition: opacity 0.15s ease 0.4s, visibility 0s linear 0.55s;
+  z-index: 10;
+}
+
+.pr-secondary-title-row .repos-pr-source-branch-clipboard-button .bolt-button {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 2px);
+  top: auto;
+  background: var(--callout-background-color, #323130);
+  color: var(--text-primary-color, inherit);
+  border: 1px solid rgba(var(--palette-neutral-20, 96, 94, 92), 0.7);
+  border-radius: 4px;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.28);
+}
+
+/* Невидимый мостик между ссылкой и кнопкой, чтобы курсор не терял :hover при переходе вверх. */
+.pr-secondary-title-row .repos-pr-source-branch-clipboard-button .bolt-button::before {
+  content: '';
+  position: absolute;
+  inset: -6px -6px -8px -6px;
+  z-index: -1;
+}
+
+.pr-secondary-title-row .repos-pr-source-branch-clipboard-button .bolt-button:hover {
+  background: rgb(var(--palette-neutral-10, 72, 70, 68));
+}
+
+.pr-secondary-title-row .pr-header-branches > a.bolt-link:hover + .repos-pr-source-branch-clipboard-button,
+.pr-secondary-title-row .pr-header-branches > a.bolt-link:focus-visible + .repos-pr-source-branch-clipboard-button,
+.pr-secondary-title-row .repos-pr-source-branch-clipboard-button:hover,
+.pr-secondary-title-row .repos-pr-source-branch-clipboard-button:focus-within,
+.pr-secondary-title-row .repos-pr-source-branch-clipboard-button.visible {
+  visibility: visible;
+  opacity: 1;
+  transition: opacity 0.1s ease 0s, visibility 0s linear 0s;
+}

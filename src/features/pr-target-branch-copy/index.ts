@@ -1,5 +1,6 @@
 import type { FeaturePlugin } from '../../core/feature';
 import { isPrPage } from '../../tfs/context';
+import styles from './styles.css';
 
 const PR_TARGET_COPY_CLASS = 'cc-pr-target-branch-copy';
 const COPY_FEEDBACK_MS = 1500;
@@ -54,6 +55,7 @@ function createCopyButton(targetLink: Element): HTMLDivElement {
 export const prTargetBranchCopyFeature: FeaturePlugin = {
   id: 'pr-target-branch-copy',
   ownClasses: [PR_TARGET_COPY_CLASS],
+  styles,
   match: isPrPage,
   render() {
     for (const branches of document.querySelectorAll('.pr-header-branches')) {
