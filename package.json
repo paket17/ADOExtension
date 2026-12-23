@@ -1,6 +1,6 @@
 {
   "name": "ado-extensions",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "license": "MIT",
   "type": "module",
   "description": "Набор локальных улучшений для интерфейса TFS / Azure DevOps.",
