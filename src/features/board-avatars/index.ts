@@ -21,7 +21,8 @@ import { extendRowTooltip } from './row-tooltip';
 import { createAssigneeStore } from './state';
 import styles from './styles.css';
 
-const SYNC_INTERVAL_MS = 20 * 1000;
+const SYNC_INTERVAL_MS = 15 * 60 * 1000;
+const VISIBILITY_STALE_MS = 5 * 60 * 1000;
 
 function collectKnownTasks(
   rows: readonly ChecklistRowItem[] = getChecklistRows(CHECKLIST_ROW_SELECTOR),
@@ -58,17 +59,23 @@ export const boardAvatarsFeature: FeaturePlugin = {
   match: matchBoard,
   hasUrgentMutations: (addedNodes) => addedNodes.some(isChecklistDomNode),
   init({ renderNow }) {
-    const syncAll = () => {
+    let lastSyncAt = 0;
+
+    const syncAll = (minAgeMs: number) => {
       if (document.hidden || !matchBoard(window.location)) return;
+      const now = Date.now();
+      if (now - lastSyncAt < minAgeMs) return;
+
       const known = collectKnownTasks();
       const ids = [...known.keys()];
-      if (ids.length > 0) {
-        void store.syncWithServer(ids, known, renderNow);
-      }
+      if (ids.length === 0) return;
+
+      lastSyncAt = now;
+      void store.syncWithServer(ids, known, renderNow);
     };
 
-    setInterval(syncAll, SYNC_INTERVAL_MS);
-    document.addEventListener('visibilitychange', syncAll);
+    setInterval(() => syncAll(SYNC_INTERVAL_MS), SYNC_INTERVAL_MS);
+    document.addEventListener('visibilitychange', () => syncAll(VISIBILITY_STALE_MS));
   },
   render({ scheduleRender, renderNow }) {
     extendRowTooltip(CHECKLIST_ROW_SELECTOR, store);

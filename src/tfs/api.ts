@@ -22,18 +22,36 @@ interface WorkItemsResponse {
   } | null>;
 }
 
+interface WorkItemsBatchBody {
+  ids: readonly number[];
+  fields?: readonly string[];
+  $expand?: 'relations';
+  errorPolicy: 'omit';
+}
+
+async function fetchWorkItemsBatch<T>(
+  body: WorkItemsBatchBody,
+  errorLabel: string,
+): Promise<T> {
+  const res = await fetch(`${collectionUrl()}/_apis/wit/workitemsbatch?api-version=6.0`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  if (!res.ok) throw new Error(`HTTP ${res.status} при запросе ${errorLabel}`);
+  return (await res.json()) as T;
+}
+
 export async function fetchWorkItemAssignees(
   ids: readonly number[],
 ): Promise<Map<number, TfsIdentity | null>> {
-  const url =
-    `${collectionUrl()}/_apis/wit/workitems?ids=${ids.join(',')}` +
-    '&fields=System.AssignedTo&errorPolicy=omit&api-version=6.0';
-
-  const res = await fetch(url);
-  if (!res.ok) throw new Error(`HTTP ${res.status} при запросе workitems`);
-
-  const data = (await res.json()) as WorkItemsResponse;
   const result = new Map<number, TfsIdentity | null>();
+  if (ids.length === 0) return result;
+
+  const data = await fetchWorkItemsBatch<WorkItemsResponse>(
+    { ids, fields: ['System.AssignedTo'], errorPolicy: 'omit' },
+    'workitems',
+  );
 
   for (const item of data.value ?? []) {
     // errorPolicy=omit: удалённые и недоступные задачи приходят как null
@@ -86,6 +104,24 @@ export async function fetchAssignedPullRequests(
   return (data.value ?? []).filter((pr) => pr.isDraft !== true);
 }
 
+export async function fetchActivePullRequestsInRepo(
+  collection: string,
+  project: string,
+  repository: string,
+): Promise<GitPullRequest[]> {
+  const params = new URLSearchParams({
+    'searchCriteria.status': 'active',
+    'api-version': '6.0',
+  });
+  const url = `/${encodeURIComponent(collection)}/${encodeURIComponent(project)}/_apis/git/repositories/${encodeURIComponent(repository)}/pullrequests?${params.toString()}`;
+
+  const res = await fetch(url);
+  if (!res.ok) throw new Error(`HTTP ${res.status} при получении активных PR`);
+
+  const data = (await res.json()) as { value?: GitPullRequest[] };
+  return data.value ?? [];
+}
+
 export async function fetchCollectionRepositories(
   collection: string,
 ): Promise<GitRepositoryInfo[]> {
@@ -96,6 +132,15 @@ export async function fetchCollectionRepositories(
   const data = (await res.json()) as { value?: GitRepositoryInfo[] };
   return (data.value ?? [])
     .filter((repo) => Boolean(repo.name && repo.project?.name))
+    // Сохраняем только нужные поля — иначе кеш коллекции раздувается до ~500 KB в localStorage
+    .map((repo) => ({
+      id: repo.id,
+      name: repo.name,
+      project: {
+        ...(repo.project?.id ? { id: repo.project.id } : {}),
+        ...(repo.project?.name ? { name: repo.project.name } : {}),
+      },
+    }))
     .sort((a, b) => {
       const aKey = `${a.project?.name ?? ''}/${a.name}`;
       const bKey = `${b.project?.name ?? ''}/${b.name}`;
@@ -258,20 +303,60 @@ export async function fetchWorkItemStepsXml(
   const result = new Map<number, string>();
   if (ids.length === 0) return result;
 
-  const url =
-    `${collectionUrl()}/_apis/wit/workitems?ids=${ids.join(',')}` +
-    '&fields=Microsoft.VSTS.TCM.Steps&errorPolicy=omit&api-version=6.0';
-
-  const res = await fetch(url);
-  if (!res.ok) throw new Error(`HTTP ${res.status} при запросе шагов тест-кейсов`);
-
-  const data = (await res.json()) as WorkItemStepsResponse;
+  const data = await fetchWorkItemsBatch<WorkItemStepsResponse>(
+    { ids, fields: ['Microsoft.VSTS.TCM.Steps'], errorPolicy: 'omit' },
+    'шагов тест-кейсов',
+  );
   for (const item of data.value ?? []) {
     if (!item) continue;
     const xml = item.fields?.['Microsoft.VSTS.TCM.Steps'];
     if (xml) {
       result.set(item.id, xml);
     }
+  }
+
+  return result;
+}
+
+export function buildPullRequestArtifactUri(
+  projectId: string,
+  repositoryId: string,
+  pullRequestId: number,
+): string {
+  return `vstfs:///Git/PullRequestId/${projectId}%2F${repositoryId}%2F${pullRequestId}`;
+}
+
+interface ArtifactUriQueryResponse {
+  artifactUrisQueryResult?: Record<string, Array<{ id?: number | string }>>;
+}
+
+export async function fetchPrWorkItemIdsBatch(
+  collection: string,
+  items: readonly PrArtifactRef[],
+): Promise<Map<string, number[]>> {
+  const result = new Map<string, number[]>();
+  if (items.length === 0) return result;
+
+  const artifactUris = items.map((item) =>
+    buildPullRequestArtifactUri(item.projectId, item.repositoryId, item.pullRequestId),
+  );
+  const url = `/${encodeURIComponent(collection)}/_apis/wit/artifacturiquery?api-version=6.0`;
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ artifactUris }),
+  });
+  if (!res.ok) throw new Error(`HTTP ${res.status} при батч-запросе задач PR`);
+
+  const data = (await res.json()) as ArtifactUriQueryResponse;
+  const queryResult = data.artifactUrisQueryResult ?? {};
+
+  for (const uri of artifactUris) {
+    const rawItems = queryResult[uri] ?? [];
+    const ids = rawItems
+      .map((entry) => Number.parseInt(String(entry.id ?? ''), 10))
+      .filter((id) => Number.isInteger(id) && id > 0);
+    result.set(uri, ids);
   }
 
   return result;
@@ -352,15 +437,11 @@ export async function fetchWorkItemsWithRelations(
   const result = new Map<number, WorkItemMeta>();
   if (ids.length === 0) return result;
 
-  // В TFS API 6.0 нельзя сочетать fields и $expand=relations (возвращает 400)
-  const url =
-    `${collectionUrl()}/_apis/wit/workitems?ids=${ids.join(',')}` +
-    '&$expand=relations&errorPolicy=omit&api-version=6.0';
-
-  const res = await fetch(url);
-  if (!res.ok) throw new Error(`HTTP ${res.status} при запросе связей workitems`);
-
-  const data = (await res.json()) as WorkItemsRelationsResponse;
+  // В ADO API 6.0 нельзя сочетать fields и $expand=relations (возвращает 400 ConflictingParametersException)
+  const data = await fetchWorkItemsBatch<WorkItemsRelationsResponse>(
+    { ids, $expand: 'relations', errorPolicy: 'omit' },
+    'связей workitems',
+  );
   for (const item of data.value ?? []) {
     if (!item) continue;
     const relations = item.relations ?? [];

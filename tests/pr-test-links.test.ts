@@ -7,8 +7,12 @@ import {
   sortMatchedTestPrs,
 } from '../src/features/pr-test-decomposition/test-pr-links';
 import {
+  buildPullRequestArtifactUri,
   extractWorkItemIdFromUrl,
+  fetchActivePullRequestsInRepo,
+  fetchCollectionRepositories,
   fetchPrWorkItemIds,
+  fetchPrWorkItemIdsBatch,
   fetchPullRequestById,
   fetchWorkItemsWithRelations,
   parsePullRequestArtifactUrl,
@@ -215,7 +219,12 @@ describe('tfs/api test link helpers', () => {
 
     const metas = await fetchWorkItemsWithRelations([10, 11]);
     expect(fetchMock).toHaveBeenCalledWith(
-      '/DefaultCollection/_apis/wit/workitems?ids=10,11&$expand=relations&errorPolicy=omit&api-version=6.0',
+      '/DefaultCollection/_apis/wit/workitemsbatch?api-version=6.0',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ids: [10, 11], $expand: 'relations', errorPolicy: 'omit' }),
+      },
     );
     expect(metas.get(10)).toEqual({
       id: 10,
@@ -226,6 +235,70 @@ describe('tfs/api test link helpers', () => {
       testCaseIds: [700],
     });
     expect(metas.has(11)).toBe(false);
+  });
+
+  it('fetches PR work item ids in batch via artifacturiquery', async () => {
+    const uri1 = buildPullRequestArtifactUri('proj-1', 'repo-1', 10);
+    const uri2 = buildPullRequestArtifactUri('proj-1', 'repo-1', 20);
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        artifactUrisQueryResult: {
+          [uri1]: [{ id: 101 }, { id: '102' }],
+        },
+      }),
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const map = await fetchPrWorkItemIdsBatch('IS-Builder8', [
+      { projectId: 'proj-1', repositoryId: 'repo-1', pullRequestId: 10 },
+      { projectId: 'proj-1', repositoryId: 'repo-1', pullRequestId: 20 },
+    ]);
+    expect(fetchMock).toHaveBeenCalledWith(
+      '/IS-Builder8/_apis/wit/artifacturiquery?api-version=6.0',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ artifactUris: [uri1, uri2] }),
+      },
+    );
+    expect(map.get(uri1)).toEqual([101, 102]);
+    expect(map.get(uri2)).toEqual([]);
+  });
+
+  it('fetches active pull requests for a repository', async () => {
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({ value: [{ pullRequestId: 76801, title: 'Active PR', status: 'active' }] }),
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const prs = await fetchActivePullRequestsInRepo('IS-Builder8', 'Tools', 'test-decomposition');
+    expect(fetchMock).toHaveBeenCalledWith(
+      '/IS-Builder8/Tools/_apis/git/repositories/test-decomposition/pullrequests?searchCriteria.status=active&api-version=6.0',
+    );
+    expect(prs).toHaveLength(1);
+  });
+
+  it('strips extra fields from collection repositories response', async () => {
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        value: [
+          {
+            id: 'r1',
+            name: 'Sungero',
+            remoteUrl: 'https://should-be-dropped',
+            size: 123456,
+            project: { id: 'p1', name: 'Kotlin', url: 'https://drop-me' },
+          },
+        ],
+      }),
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const repos = await fetchCollectionRepositories('IS-Builder8');
+    expect(repos).toEqual([{ id: 'r1', name: 'Sungero', project: { id: 'p1', name: 'Kotlin' } }]);
   });
 
   it('loads child Test Case of a Task that was already visited when walking up to Story', async () => {
@@ -268,9 +341,9 @@ describe('tfs/api test link helpers', () => {
       ],
     ]);
 
-    const fetchMock = vi.fn().mockImplementation(async (url: string) => {
-      const match = url.match(/ids=([\d,]+)/);
-      const ids = (match?.[1] ?? '').split(',').map(Number);
+    const fetchMock = vi.fn().mockImplementation(async (_url: string, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body ?? '{}')) as { ids?: number[] };
+      const ids = body.ids ?? [];
       return {
         ok: true,
         json: async () => ({

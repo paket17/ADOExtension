@@ -241,23 +241,22 @@ export async function syncTestLinkBadges(
   };
 
   try {
-    // Независимые от списка PR данные (репозитории, планы и сьюты) прогреваем сразу параллельно с loadMinePrContext
-    const reposPrefetch =
-      testRepos.length > 0 ? getCollectionRepositoriesCached(collection).catch(() => []) : null;
+    // Репозитории (обычно уже в localStorage) нужны, чтобы loadMinePrContext выполнил 1 batch artifacturiquery вместо N GET
+    const reposPrefetch = getCollectionRepositoriesCached(collection).catch(() => []);
     const suitesPrefetch =
       testPlanProjects.length > 0
         ? prefetchLatestPlanRequirementSuites(collection, testPlanProjects).catch(() => [])
         : null;
 
-    const sharedContext = await loadMinePrContext(minePrs);
+    const prefetchedRepos = await reposPrefetch;
+    if (version !== syncVersion) return;
+
+    const sharedContext = await loadMinePrContext(minePrs, prefetchedRepos);
     if (version !== syncVersion) return;
 
     const prTask =
       testRepos.length > 0
-        ? (reposPrefetch ?? Promise.resolve([]))
-            .then((repos) =>
-              resolveMinePrTestBadges(collection, testRepos, minePrs, sharedContext, repos),
-            )
+        ? resolveMinePrTestBadges(collection, testRepos, minePrs, sharedContext, prefetchedRepos)
             .then((map) => {
               if (version !== syncVersion) return;
               latestPrBadges = map;

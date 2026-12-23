@@ -75,7 +75,16 @@ describe('tfs/api fetchWorkItemStepsXml', () => {
     const result = await fetchWorkItemStepsXml([577416, 577417]);
 
     expect(fetchMock).toHaveBeenCalledWith(
-      '/DefaultCollection/_apis/wit/workitems?ids=577416,577417&fields=Microsoft.VSTS.TCM.Steps&errorPolicy=omit&api-version=6.0',
+      '/DefaultCollection/_apis/wit/workitemsbatch?api-version=6.0',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ids: [577416, 577417],
+          fields: ['Microsoft.VSTS.TCM.Steps'],
+          errorPolicy: 'omit',
+        }),
+      },
     );
     expect(result.get(577416)).toBe('<steps id="0"/>');
     expect(result.has(577417)).toBe(false);

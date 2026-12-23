@@ -56,16 +56,27 @@ export function isTestPlansDefinePage(url: Location = window.location): boolean 
   return TEST_PLANS_DEFINE_REGEX.test(url.pathname);
 }
 
-export async function getCurrentUserId(): Promise<string> {
+let cachedUserIdPromise: Promise<string> | null = null;
+
+export function getCurrentUserId(): Promise<string> {
   const fromPage = window.dataProviders?.data?.['ms.vss-web.page-data']?.user?.id;
-  if (fromPage) return fromPage;
+  if (fromPage) return Promise.resolve(fromPage);
 
-  const res = await fetch(`${collectionUrl()}/_apis/connectionData`);
-  if (!res.ok) throw new Error(`HTTP ${res.status} при запросе connectionData`);
+  if (cachedUserIdPromise) return cachedUserIdPromise;
 
-  const data = (await res.json()) as { authenticatedUser?: { id?: string } };
-  const userId = data.authenticatedUser?.id;
-  if (!userId) throw new Error('Не удалось определить id пользователя');
+  cachedUserIdPromise = (async () => {
+    const res = await fetch(`${collectionUrl()}/_apis/connectionData`);
+    if (!res.ok) throw new Error(`HTTP ${res.status} при запросе connectionData`);
 
-  return userId;
+    const data = (await res.json()) as { authenticatedUser?: { id?: string } };
+    const userId = data.authenticatedUser?.id;
+    if (!userId) throw new Error('Не удалось определить id пользователя');
+
+    return userId;
+  })().catch((err) => {
+    cachedUserIdPromise = null;
+    throw err;
+  });
+
+  return cachedUserIdPromise;
 }

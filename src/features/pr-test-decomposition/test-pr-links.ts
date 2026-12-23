@@ -5,16 +5,24 @@ import {
   isErrorCooldownActive,
   queryClient,
 } from '../../core/query-client';
-import { readStorageCache, writeStorageCache } from '../../core/storage-cache';
 import {
+  readStorageCache,
+  removeStorageCacheByPrefix,
+  writeStorageCache,
+} from '../../core/storage-cache';
+import {
+  buildPullRequestArtifactUri,
+  fetchActivePullRequestsInRepo,
   fetchCollectionRepositories,
   fetchPrWorkItemIds,
+  fetchPrWorkItemIdsBatch,
   fetchPullRequestById,
   fetchWorkItemsWithRelations,
 } from '../../tfs/api';
 import type {
   GitPullRequest,
   GitRepositoryInfo,
+  PrArtifactRef,
   PrUrlParams,
   PullRequestStatus,
   WorkItemMeta,
@@ -50,9 +58,11 @@ const MAX_PARENT_DEPTH = 3;
 const MAX_CHILD_DEPTH = 2;
 const REPOS_STALE_TIME_MS = 15 * 60_000;
 const ACTIVE_PR_STALE_TIME_MS = 60_000;
+const DONE_PR_STORAGE_TTL_MS = 7 * 24 * 60 * 60_000;
 
 const REPOS_KEY = 'collection-repos';
 const REPOS_STORAGE_PREFIX = 'ado-ext:cache:repos:';
+const DONE_PR_STORAGE_PREFIX = 'ado-ext:cache:pr-done:';
 const PR_WORK_ITEMS_KEY = 'pr-work-items';
 const WORK_ITEM_META_KEY = 'work-item-meta';
 const PR_DETAILS_KEY = 'pr-details';
@@ -193,6 +203,7 @@ export function clearTestPrCaches(): void {
     queryKey: [REPOS_KEY],
     predicate: (query) => query.state.status === 'error',
   });
+  removeStorageCacheByPrefix(DONE_PR_STORAGE_PREFIX);
   metaRetryAfter = 0;
   inFlightMetaFetches.clear();
   inFlightPrContexts.clear();
@@ -356,27 +367,46 @@ export async function getPrWorkItemIdsCached(pr: PrUrlParams): Promise<number[]>
   );
 }
 
+function isFinalPrStatus(status?: string): boolean {
+  const normalized = status?.toLowerCase();
+  return normalized === 'completed' || normalized === 'abandoned';
+}
+
+function compactPrSummary(pr: GitPullRequest): GitPullRequest {
+  return {
+    pullRequestId: pr.pullRequestId,
+    title: pr.title,
+    ...(pr.status !== undefined ? { status: pr.status } : {}),
+    ...(pr.isDraft !== undefined ? { isDraft: pr.isDraft } : {}),
+  };
+}
+
 async function getMatchedPrDetailsCached(
   collection: string,
   candidate: StoryPrCandidate,
 ): Promise<MatchedTestPr | null> {
   const key = `${collection}/${candidatePrKey(candidate.repo, candidate.pullRequestId)}`.toLowerCase();
+  const storageKey = `${DONE_PR_STORAGE_PREFIX}${key}`;
 
   const pr = await fetchWithFallback<GitPullRequest | null>(
     [PR_DETAILS_KEY, key],
-    () =>
-      fetchPullRequestById(
+    async () => {
+      const stored = readStorageCache<GitPullRequest>(storageKey, DONE_PR_STORAGE_TTL_MS);
+      if (stored) return stored;
+
+      const loaded = await fetchPullRequestById(
         collection,
         candidate.repo.project,
         candidate.repo.repository,
         candidate.pullRequestId,
-      ),
-    (loaded) => {
-      const status = loaded?.status?.toLowerCase();
-      return status === 'completed' || status === 'abandoned'
-        ? Number.POSITIVE_INFINITY
-        : ACTIVE_PR_STALE_TIME_MS;
+      );
+      if (isFinalPrStatus(loaded.status)) {
+        writeStorageCache(storageKey, compactPrSummary(loaded));
+      }
+      return loaded;
     },
+    (loaded) =>
+      isFinalPrStatus(loaded?.status) ? Number.POSITIVE_INFINITY : ACTIVE_PR_STALE_TIME_MS,
     null,
     Number.POSITIVE_INFINITY,
   );
@@ -398,26 +428,127 @@ async function getMatchedPrDetailsCached(
   };
 }
 
+async function prefetchActiveRepoPrs(
+  collection: string,
+  repos: readonly RepoRef[],
+): Promise<void> {
+  await mapWithConcurrency(repos, REQUEST_CONCURRENCY, async (repo) => {
+    try {
+      const activePrs = await fetchActivePullRequestsInRepo(
+        collection,
+        repo.project,
+        repo.repository,
+      );
+      for (const pr of activePrs) {
+        const key = `${collection}/${candidatePrKey(repo, pr.pullRequestId)}`.toLowerCase();
+        queryClient.setQueryData([PR_DETAILS_KEY, key], compactPrSummary(pr));
+      }
+    } catch {
+      // Фолбэк на точечные fetchPullRequestById ниже
+    }
+  });
+}
+
+function findRepoIdsByName(allRepos: readonly GitRepositoryInfo[]): Map<string, { projectId: string; repositoryId: string }> {
+  const map = new Map<string, { projectId: string; repositoryId: string }>();
+  for (const repo of allRepos) {
+    const projectName = repo.project?.name;
+    const projectId = repo.project?.id;
+    if (!projectName || !projectId || !repo.id) continue;
+    map.set(`${projectName}/${repo.name}`.toLowerCase(), { projectId, repositoryId: repo.id });
+  }
+  return map;
+}
+
+async function loadPrWorkItemsMap(
+  minePrs: readonly PrUrlParams[],
+  allRepos?: readonly GitRepositoryInfo[],
+): Promise<Array<readonly [string, number[]]>> {
+  const resolved = new Map<string, number[]>();
+  const missing: PrUrlParams[] = [];
+  const now = Date.now();
+
+  for (const pr of minePrs) {
+    const key = prUrlKey(pr);
+    const state = queryClient.getQueryState<number[]>([PR_WORK_ITEMS_KEY, key]);
+    if (state?.data && now - state.dataUpdatedAt < ACTIVE_PR_STALE_TIME_MS) {
+      resolved.set(key, state.data);
+    } else {
+      missing.push(pr);
+    }
+  }
+
+  if (missing.length > 0 && allRepos && allRepos.length > 0) {
+    const repoIdsByName = findRepoIdsByName(allRepos);
+    const byCollection = new Map<string, Array<{ key: string; uri: string; ref: PrArtifactRef }>>();
+
+    for (const pr of missing) {
+      const pullRequestId = Number.parseInt(pr.pullRequestId, 10);
+      const repoIds = repoIdsByName.get(`${pr.project}/${pr.repository}`.toLowerCase());
+      if (Number.isNaN(pullRequestId) || !repoIds) continue;
+
+      const ref: PrArtifactRef = {
+        projectId: repoIds.projectId,
+        repositoryId: repoIds.repositoryId,
+        pullRequestId,
+      };
+      const entry = {
+        key: prUrlKey(pr),
+        uri: buildPullRequestArtifactUri(ref.projectId, ref.repositoryId, ref.pullRequestId),
+        ref,
+      };
+      const list = byCollection.get(pr.collection) ?? [];
+      list.push(entry);
+      byCollection.set(pr.collection, list);
+    }
+
+    await Promise.all(
+      Array.from(byCollection.entries()).map(async ([collection, entries]) => {
+        try {
+          const batchResult = await fetchPrWorkItemIdsBatch(
+            collection,
+            entries.map((e) => e.ref),
+          );
+          for (const entry of entries) {
+            const ids = batchResult.get(entry.uri) ?? [];
+            resolved.set(entry.key, ids);
+            queryClient.setQueryData([PR_WORK_ITEMS_KEY, entry.key], ids);
+          }
+        } catch {
+          // Фолбэк на поштучные запросы ниже
+        }
+      }),
+    );
+  }
+
+  const stillMissing = missing.filter((pr) => !resolved.has(prUrlKey(pr)));
+  if (stillMissing.length > 0) {
+    await mapWithConcurrency(stillMissing, REQUEST_CONCURRENCY, async (pr) => {
+      const key = prUrlKey(pr);
+      try {
+        resolved.set(key, await getPrWorkItemIdsCached(pr));
+      } catch {
+        resolved.set(key, []);
+      }
+    });
+  }
+
+  return minePrs.map((pr) => {
+    const key = prUrlKey(pr);
+    return [key, resolved.get(key) ?? []] as const;
+  });
+}
+
 export async function loadMinePrContext(
   minePrs: readonly PrUrlParams[],
+  allRepos?: readonly GitRepositoryInfo[],
 ): Promise<MinePrContext> {
   const contextKey = minePrs.map(prUrlKey).sort().join('|');
   const existing = inFlightPrContexts.get(contextKey);
   if (existing) return existing;
 
   const task = (async () => {
-    const prWorkItemPairs = await mapWithConcurrency(
-      minePrs,
-      REQUEST_CONCURRENCY,
-      async (pr) => {
-        try {
-          const ids = await getPrWorkItemIdsCached(pr);
-          return [prUrlKey(pr), ids] as const;
-        } catch {
-          return [prUrlKey(pr), [] as number[]] as const;
-        }
-      },
-    );
+    const prWorkItemPairs = await loadPrWorkItemsMap(minePrs, allRepos);
 
     const allDirectIds = prWorkItemPairs.flatMap(([, ids]) => ids);
     const metaMap =
@@ -490,6 +621,23 @@ export async function resolveMinePrTestBadges(
   }
 
   if (uniqueCandidates.size === 0) return result;
+
+  // Одним запросом прогреваем все активные PR в целевых репо, чтобы не делать N отдельных GET
+  const now = Date.now();
+  const reposToWarm = new Map<string, RepoRef>();
+  for (const candidate of uniqueCandidates.values()) {
+    const key = `${collection}/${candidatePrKey(candidate.repo, candidate.pullRequestId)}`.toLowerCase();
+    const state = queryClient.getQueryState<GitPullRequest | null>([PR_DETAILS_KEY, key]);
+    const isFresh =
+      state?.data &&
+      (isFinalPrStatus(state.data.status) || now - state.dataUpdatedAt < ACTIVE_PR_STALE_TIME_MS);
+    if (!isFresh && !readStorageCache<GitPullRequest>(`${DONE_PR_STORAGE_PREFIX}${key}`, DONE_PR_STORAGE_TTL_MS)) {
+      reposToWarm.set(`${candidate.repo.project}/${candidate.repo.repository}`.toLowerCase(), candidate.repo);
+    }
+  }
+  if (reposToWarm.size > 0) {
+    await prefetchActiveRepoPrs(collection, Array.from(reposToWarm.values()));
+  }
 
   const loadedDetails = new Map<string, MatchedTestPr>();
   await mapWithConcurrency(
