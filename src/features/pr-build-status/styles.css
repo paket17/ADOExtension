@@ -1,0 +1,30 @@
+.cc-pr-build-badge-group {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 8px;
+  flex-shrink: 0;
+}
+
+.cc-pr-build-badge {
+  --build-badge-color: color-mix(in srgb, #c94a46 78%, var(--text-primary-color, #222222));
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 6px;
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--build-badge-color) 45%, transparent);
+  font-size: 11px;
+  line-height: 16px;
+  font-weight: 500;
+  white-space: nowrap;
+  color: var(--build-badge-color);
+  background: color-mix(in srgb, var(--build-badge-color) 10%, transparent);
+}
+
+.cc-pr-build-badge.is-optional {
+  --build-badge-color: color-mix(in srgb, #c87a19 78%, var(--text-primary-color, #222222));
+}
+
+.cc-pr-build-badge .fabric-icon {
+  font-size: 11px;
+}

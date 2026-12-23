@@ -2,6 +2,7 @@ import { collectionUrl } from './context';
 import type {
   GitPullRequest,
   GitRepositoryInfo,
+  PolicyEvaluationDto,
   PrArtifactRef,
   PrArtifactStats,
   PrReviewer,
@@ -102,6 +103,27 @@ export async function fetchAssignedPullRequests(
 
   const data = (await res.json()) as { value?: GitPullRequest[] };
   return (data.value ?? []).filter((pr) => pr.isDraft !== true);
+}
+
+export async function fetchPrBuildEvaluations(
+  collection: string,
+  project: string,
+  projectId: string,
+  pullRequestId: number,
+): Promise<PolicyEvaluationDto[]> {
+  const artifactId = `vstfs:///CodeReview/CodeReviewId/${projectId}/${pullRequestId}`;
+  const params = new URLSearchParams({
+    artifactId,
+    'api-version': '6.0-preview.1',
+  });
+  const url = `/${encodeURIComponent(collection)}/${encodeURIComponent(project)}/_apis/policy/evaluations?${params.toString()}`;
+  const res = await fetch(url);
+  if (!res.ok) {
+    throw new Error(`HTTP ${res.status} при получении политик PR #${pullRequestId}`);
+  }
+
+  const data = (await res.json()) as { value?: PolicyEvaluationDto[] };
+  return data.value ?? [];
 }
 
 export async function fetchActivePullRequestsInRepo(

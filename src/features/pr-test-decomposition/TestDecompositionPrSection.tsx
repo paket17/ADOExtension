@@ -8,6 +8,13 @@ import {
 import { getCurrentUserId } from '../../tfs/context';
 import type { GitPullRequest, PrReviewer, PrThreadsSummary } from '../../tfs/types';
 import {
+  formatFailedBuildsLabel,
+  formatFailedBuildsTooltip,
+  getPrFailedBuildsCached,
+  hasBlockingFailedBuild,
+  type FailedPrBuild,
+} from '../pr-build-status/build-status';
+import {
   formatPrStatUpdates,
   formatRelativeTime,
   getIdentityAvatarUrl,
@@ -28,6 +35,7 @@ interface PrRowItem {
   pr: GitPullRequest;
   summary: PrThreadsSummary;
   newThreadsCount?: Record<string, number> | null;
+  failedBuilds: FailedPrBuild[];
 }
 
 const THREADS_CONCURRENCY = 5;
@@ -79,7 +87,8 @@ function PrRow({
   targetProject: string;
   targetRepository: string;
 }) {
-  const { pr, summary, newThreadsCount } = item;
+  const { pr, summary, newThreadsCount, failedBuilds } = item;
+  const failedIsBlocking = hasBlockingFailedBuild(failedBuilds);
   const updatesText = formatPrStatUpdates(newThreadsCount);
   // Как в нативном ADO: newThreadsCount === null означает, что PR ещё ни разу не открывался пользователем
   const isMarked = newThreadsCount === null || updatesText !== null;
@@ -175,6 +184,17 @@ function PrRow({
             >
               {pr.title}
             </a>
+            {failedBuilds.length > 0 && (
+              <span className="cc-pr-build-badge-group">
+                <span
+                  className={`cc-pr-build-badge${failedIsBlocking ? '' : ' is-optional'}`}
+                  title={formatFailedBuildsTooltip(failedBuilds)}
+                >
+                  <span aria-hidden="true" className="fabric-icon ms-Icon--StatusErrorFull" />
+                  <span>{formatFailedBuildsLabel(failedBuilds)}</span>
+                </span>
+              </span>
+            )}
             {activeLabels.length > 0 && (
               <div style={{ overflow: 'hidden' }}>
                 <div className="margin-left-8 bolt-pill-group flex-row overflow-fade">
@@ -331,6 +351,11 @@ export function TestDecompositionPrSection({
         prs,
         THREADS_CONCURRENCY,
         async (pr): Promise<PrRowItem> => {
+          const prProjectId = pr.repository?.project?.id;
+          const failedBuildsPromise = prProjectId
+            ? getPrFailedBuildsCached(collection, targetProject, prProjectId, pr.pullRequestId)
+            : Promise.resolve<FailedPrBuild[]>([]);
+
           const stats = statsMap?.get(pr.pullRequestId);
           if (stats) {
             return {
@@ -340,19 +365,22 @@ export function TestDecompositionPrSection({
                 lastUpdatedDate: stats.lastUpdatedDate ?? pr.creationDate,
               },
               newThreadsCount: stats.newThreadsCount,
+              failedBuilds: await failedBuildsPromise,
             };
           }
 
           try {
-            const summary = await fetchPrThreadsSummary(
-              collection,
-              targetProject,
-              targetRepository,
-              pr.pullRequestId,
-            );
-            return { pr, summary };
+            const [summary, failedBuilds] = await Promise.all([
+              fetchPrThreadsSummary(collection, targetProject, targetRepository, pr.pullRequestId),
+              failedBuildsPromise,
+            ]);
+            return { pr, summary, failedBuilds };
           } catch {
-            return { pr, summary: { commentCount: 0, lastUpdatedDate: pr.creationDate } };
+            return {
+              pr,
+              summary: { commentCount: 0, lastUpdatedDate: pr.creationDate },
+              failedBuilds: await failedBuildsPromise,
+            };
           }
         },
       );

@@ -154,6 +154,37 @@ export interface GitRepositoryInfo {
   };
 }
 
+export interface PolicyEvaluationDto {
+  status?: string;
+  configuration?: {
+    isEnabled?: boolean;
+    isDeleted?: boolean;
+    isBlocking?: boolean;
+    type?: {
+      id?: string;
+      displayName?: string;
+    };
+    settings?: {
+      displayName?: string;
+      buildDefinitionId?: number;
+    };
+  };
+  context?: {
+    buildId?: number;
+    buildDefinitionId?: number;
+    buildDefinitionName?: string;
+    isExpired?: boolean;
+    buildOutputPreview?: {
+      jobName?: string;
+      taskName?: string;
+      errors?: Array<{
+        lineNumber?: number;
+        message?: string;
+      }>;
+    };
+  };
+}
+
 export interface TestCaseStep {
   index: number;
   action: string;
