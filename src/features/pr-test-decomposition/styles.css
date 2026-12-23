@@ -51,11 +51,6 @@
   }
 }
 
-.cc-pr-settings-trigger-wrap {
-  margin-left: 8px;
-  flex-shrink: 0;
-}
-
 .cc-pr-settings-backdrop {
   position: fixed;
   inset: 0;

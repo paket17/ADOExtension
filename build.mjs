@@ -187,6 +187,8 @@ const postBuildPlugin = {
   },
 };
 
+const manifestForDefine = JSON.parse(await readFile('manifest.json', 'utf8'));
+
 const ctx = await esbuild.context({
   entryPoints: ['src/main.ts'],
   bundle: true,
@@ -196,6 +198,10 @@ const ctx = await esbuild.context({
   outfile: BUNDLE_OUT,
   minify: false,
   sourcemap: false,
+  define: {
+    __ADO_EXT_VERSION__: JSON.stringify(manifestForDefine.version ?? '0.0'),
+    __ADO_EXT_REPO__: JSON.stringify('paket17/ADOExtension'),
+  },
   loader: {
     '.css': 'text',
   },

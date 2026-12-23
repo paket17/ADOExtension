@@ -1,7 +1,6 @@
 import type { FeaturePlugin } from '../../core/feature';
 import { mountReactWidget, unmountReactWidget } from '../../core/react-mount';
 import { isPrListPage, parsePrListUrl } from '../../tfs/context';
-import { PrSettingsTrigger } from './PrSettingsTrigger';
 import {
   getTestPlanProjectsForRepo,
   getVisibleSourceRepos,
@@ -23,7 +22,6 @@ import { clearTestPrCaches } from './test-pr-links';
 import { TestDecompositionPrSection } from './TestDecompositionPrSection';
 
 const PR_TD_CARD_CLASS = 'cc-pr-test-decomposition-card';
-const PR_SETTINGS_TRIGGER_CLASS = 'cc-pr-settings-trigger-wrap';
 const PR_SETTINGS_BACKDROP_CLASS = 'cc-pr-settings-backdrop';
 
 function isMineTabActive(): boolean {
@@ -49,32 +47,6 @@ function findPrSectionsContainer(): HTMLElement | null {
     document.querySelector('.bolt-page .page-content.page-content-top') ??
     document.querySelector('.page-content');
   return pageContent instanceof HTMLElement ? pageContent : null;
-}
-
-function findTabBarContainer(): HTMLElement | null {
-  const mineTab = document.querySelector('#__bolt-tab-mine');
-  const tabBar = mineTab?.closest('.bolt-tabbar');
-  return tabBar instanceof HTMLElement ? tabBar : null;
-}
-
-function ensureSettingsTrigger(collection: string, currentRepo: RepoRef): void {
-  const tabBar = findTabBarContainer();
-  if (!tabBar) return;
-
-  const targetKey = `${collection.toLowerCase()}/${repoKey(currentRepo)}`;
-  const existing = tabBar.querySelector(`.${PR_SETTINGS_TRIGGER_CLASS}`);
-  if (existing instanceof HTMLElement) {
-    if (existing.dataset.repoKey === targetKey) return;
-    unmountReactWidget(existing);
-    existing.remove();
-  }
-
-  const wrapper = document.createElement('div');
-  wrapper.className = `${PR_SETTINGS_TRIGGER_CLASS} flex-row flex-center`;
-  wrapper.dataset.repoKey = targetKey;
-  tabBar.appendChild(wrapper);
-
-  mountReactWidget(wrapper, <PrSettingsTrigger collection={collection} currentRepo={currentRepo} />);
 }
 
 function syncExtraSectionCards(
@@ -132,8 +104,6 @@ function syncExtraSections(): void {
     repository: params.repository,
   };
 
-  ensureSettingsTrigger(params.collection, currentRepo);
-
   if (!isMineTabActive()) {
     removeCardsIfMounted();
     removeTestLinkBadges();
@@ -153,7 +123,6 @@ export const prTestDecompositionFeature: FeaturePlugin = {
   id: 'pr-test-decomposition',
   ownClasses: [
     PR_TD_CARD_CLASS,
-    PR_SETTINGS_TRIGGER_CLASS,
     PR_SETTINGS_BACKDROP_CLASS,
     TEST_LINK_GROUP_CLASS,
     TEST_LINK_BADGE_CLASS,
