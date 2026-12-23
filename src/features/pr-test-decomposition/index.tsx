@@ -1,6 +1,7 @@
 import type { FeaturePlugin } from '../../core/feature';
 import { mountReactWidget, unmountReactWidget } from '../../core/react-mount';
-import { isPrListPage, parsePrListUrl } from '../../tfs/context';
+import { isPrListPage, isPrMineTabActive, parsePrListUrl } from '../../tfs/context';
+import { hasPrRowsMutation, onLeaveMinePrTab } from '../../tfs/dom-adapters';
 import {
   getTestPlanProjectsForRepo,
   getVisibleSourceRepos,
@@ -23,10 +24,6 @@ import { TestDecompositionPrSection } from './TestDecompositionPrSection';
 
 const PR_TD_CARD_CLASS = 'cc-pr-test-decomposition-card';
 const PR_SETTINGS_BACKDROP_CLASS = 'cc-pr-settings-backdrop';
-
-function isMineTabActive(): boolean {
-  return document.querySelector('#__bolt-tab-mine[aria-selected="true"]') !== null;
-}
 
 function removeCardsIfMounted(): void {
   const existingCards = document.querySelectorAll(`.${PR_TD_CARD_CLASS}`);
@@ -104,7 +101,7 @@ function syncExtraSections(): void {
     repository: params.repository,
   };
 
-  if (!isMineTabActive()) {
+  if (!isPrMineTabActive()) {
     removeCardsIfMounted();
     removeTestLinkBadges();
     return;
@@ -129,11 +126,17 @@ export const prTestDecompositionFeature: FeaturePlugin = {
   ],
   styles,
   match: isPrListPage,
+  hasUrgentMutations: hasPrRowsMutation,
   init() {
     window.addEventListener(PR_SETTINGS_CHANGED_EVENT, () => {
       clearTestPrCaches();
       clearTestPlanCaches();
+      removeTestLinkBadges();
       syncExtraSections();
+    });
+    onLeaveMinePrTab(() => {
+      removeCardsIfMounted();
+      removeTestLinkBadges();
     });
   },
   render() {

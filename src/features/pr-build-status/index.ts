@@ -1,6 +1,7 @@
 import type { FeaturePlugin } from '../../core/feature';
 import { queryClient } from '../../core/query-client';
-import { isPrListPage, isPrPage, parsePrListUrl, parsePrUrl } from '../../tfs/context';
+import { isPrListPage, isPrMineTabActive, isPrPage, parsePrListUrl, parsePrUrl } from '../../tfs/context';
+import { hasPrRowsMutation, onLeaveMinePrTab } from '../../tfs/dom-adapters';
 import type { PrUrlParams } from '../../tfs/types';
 import { getCollectionRepositoriesCached } from '../pr-test-decomposition/test-pr-links';
 import { mapWithConcurrency } from '../pr-test-decomposition/utils';
@@ -28,6 +29,7 @@ function invalidateLastVisitedPr(): void {
   if (!lastVisitedPr) return;
 
   const { collection, project, repository, pullRequestId } = lastVisitedPr;
+  latestFailedBuilds.delete(prKey(lastVisitedPr));
   lastVisitedPr = null;
 
   const id = Number.parseInt(pullRequestId, 10);
@@ -45,10 +47,6 @@ function invalidateLastVisitedPr(): void {
 interface RowEntry {
   row: HTMLAnchorElement;
   params: PrUrlParams;
-}
-
-function isMineTabActive(): boolean {
-  return document.querySelector('#__bolt-tab-mine[aria-selected="true"]') !== null;
 }
 
 function prKey(params: PrUrlParams): string {
@@ -120,7 +118,7 @@ function removeBuildBadges(): void {
 
 async function syncBuildBadges(): Promise<void> {
   const listParams = parsePrListUrl();
-  if (!listParams || !isMineTabActive()) {
+  if (!listParams || !isPrMineTabActive()) {
     removeBuildBadges();
     return;
   }
@@ -128,10 +126,14 @@ async function syncBuildBadges(): Promise<void> {
   const rows = collectMinePrRows();
   if (rows.length === 0) return;
 
-  const syncKey = `${listParams.collection.toLowerCase()}#${rows.map((r) => prKey(r.params)).sort().join(',')}`;
+  const currentKeys = rows.map((r) => prKey(r.params));
+  const syncKey = `${listParams.collection.toLowerCase()}#${[...currentKeys].sort().join(',')}`;
   const version = syncKey === activeSyncKey ? syncVersion : ++syncVersion;
   if (syncKey !== activeSyncKey) {
-    latestFailedBuilds = new Map();
+    const keySet = new Set(currentKeys);
+    for (const key of latestFailedBuilds.keys()) {
+      if (!keySet.has(key)) latestFailedBuilds.delete(key);
+    }
   }
   activeSyncKey = syncKey;
 
@@ -139,7 +141,10 @@ async function syncBuildBadges(): Promise<void> {
     if (version !== syncVersion) return;
     for (const { row, params } of rows) {
       if (!row.isConnected) continue;
-      updateRowBadge(row, latestFailedBuilds.get(prKey(params)) ?? []);
+      const failed = latestFailedBuilds.get(prKey(params));
+      if (failed !== undefined) {
+        updateRowBadge(row, failed);
+      }
     }
   };
 
@@ -183,6 +188,10 @@ export const prBuildStatusFeature: FeaturePlugin = {
   ownClasses: [BUILD_STATUS_GROUP_CLASS, BUILD_STATUS_BADGE_CLASS],
   styles,
   match: (url) => isPrListPage(url) || isPrPage(url),
+  hasUrgentMutations: hasPrRowsMutation,
+  init() {
+    onLeaveMinePrTab(removeBuildBadges);
+  },
   render() {
     if (isPrPage()) {
       const pr = parsePrUrl();

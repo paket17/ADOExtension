@@ -1,3 +1,4 @@
+import { isNonMinePrListTabId, isPrListPage } from './context';
 import type {
   JQueryLike,
   KnockoutLike,
@@ -78,4 +79,31 @@ export function getChecklistBadges(): ChecklistBadgeItem[] {
   }
 
   return results;
+}
+
+const PR_ROW_SELECTOR = 'a[role="row"][href*="/pullrequest/"]';
+
+export function hasPrRowsMutation(addedNodes: readonly Node[]): boolean {
+  return addedNodes.some(
+    (node) =>
+      node instanceof Element &&
+      !node.classList.contains('cc-pr-test-decomposition-card') &&
+      (node.matches(`${PR_ROW_SELECTOR}, table.repos-pr-list`) ||
+        node.querySelector(PR_ROW_SELECTOR) !== null),
+  );
+}
+
+// Срабатывает в capture-фазе при клике на верхнюю вкладку списка PR, не задевая вложенные вкладки секций
+export function onLeaveMinePrTab(callback: () => void): void {
+  document.addEventListener(
+    'click',
+    (event) => {
+      if (!isPrListPage()) return;
+      const tab = (event.target as Element | null)?.closest('.bolt-tabbar [role="tab"]');
+      if (tab && isNonMinePrListTabId(tab.id)) {
+        callback();
+      }
+    },
+    true,
+  );
 }

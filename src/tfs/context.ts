@@ -52,6 +52,25 @@ export function isPrListPage(url: Location = window.location): boolean {
   return parsePrListUrl(url.pathname) !== null;
 }
 
+export function isPrMineTabActive(
+  url: Pick<Location, 'search'> = window.location,
+  doc: Pick<Document, 'querySelector'> = document,
+): boolean {
+  const tab = new URLSearchParams(url.search).get('_a')?.toLowerCase();
+  if (tab && tab !== 'mine') return false;
+  return doc.querySelector('#__bolt-tab-mine[aria-selected="true"]') !== null;
+}
+
+const NON_MINE_PR_LIST_TABS = new Set([
+  '__bolt-tab-active',
+  '__bolt-tab-completed',
+  '__bolt-tab-abandoned',
+]);
+
+export function isNonMinePrListTabId(tabId: string): boolean {
+  return NON_MINE_PR_LIST_TABS.has(tabId);
+}
+
 export function isTestPlansDefinePage(url: Location = window.location): boolean {
   return TEST_PLANS_DEFINE_REGEX.test(url.pathname);
 }

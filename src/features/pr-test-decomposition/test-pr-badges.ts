@@ -217,13 +217,17 @@ export async function syncTestLinkBadges(
     ...testRepos.map((r) => `r:${r.project}/${r.repository}`.toLowerCase()).sort(),
     ...testPlanProjects.map((p) => `p:${p.trim().toLowerCase()}`).sort(),
   ].join('|');
-  const syncKey = `${configKey}#${minePrs.map(prUrlKey).sort().join(',')}`;
+  const currentKeys = minePrs.map(prUrlKey);
+  const syncKey = `${configKey}#${[...currentKeys].sort().join(',')}`;
 
   const version = syncKey === activeSyncKey ? syncVersion : ++syncVersion;
   if (syncKey !== activeSyncKey) {
-    latestPrBadges = new Map();
-    latestTestCaseSuites = new Map();
-    latestRequirementSuites = new Map();
+    const keySet = new Set(currentKeys);
+    for (const map of [latestPrBadges, latestTestCaseSuites, latestRequirementSuites]) {
+      for (const key of map.keys()) {
+        if (!keySet.has(key)) map.delete(key);
+      }
+    }
   }
   activeSyncKey = syncKey;
 
@@ -232,6 +236,13 @@ export async function syncTestLinkBadges(
     for (const { row, params } of rows) {
       if (!row.isConnected) continue;
       const key = prUrlKey(params);
+      if (
+        !latestPrBadges.has(key) &&
+        !latestTestCaseSuites.has(key) &&
+        !latestRequirementSuites.has(key)
+      ) {
+        continue;
+      }
       const suites = dedupeAndSortMatchedSuites([
         ...(latestTestCaseSuites.get(key) ?? []),
         ...(latestRequirementSuites.get(key) ?? []),
@@ -239,6 +250,9 @@ export async function syncTestLinkBadges(
       updateRowBadges(row, latestPrBadges.get(key) ?? [], suites);
     }
   };
+
+  // Сразу подставляем уже закешированные бейджи в новые DOM-строки после перерисовки таблицы TFS
+  renderRows();
 
   try {
     // Репозитории (обычно уже в localStorage) нужны, чтобы loadMinePrContext выполнил 1 batch artifacturiquery вместо N GET

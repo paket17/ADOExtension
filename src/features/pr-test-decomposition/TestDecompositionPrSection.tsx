@@ -151,7 +151,7 @@ function PrRow({
       <td
         aria-colindex={1}
         data-column-index={0}
-        className="bolt-table-cell bolt-list-cell"
+        className="bolt-table-cell bolt-list-cell cc-pr-td-cell-creator"
         role="gridcell"
       >
         <div className="bolt-table-cell-content flex-row flex-center">
@@ -251,7 +251,7 @@ function PrRow({
       <td
         aria-colindex={4}
         data-column-index={3}
-        className="bolt-table-cell bolt-list-cell"
+        className="bolt-table-cell bolt-list-cell cc-pr-td-cell-comments"
         role="gridcell"
       >
         <div className="bolt-table-cell-content flex-row flex-center">
@@ -273,8 +273,8 @@ function PrRow({
         data-column-index={4}
         className={
           updatesText
-            ? 'bolt-table-two-line-cell bolt-table-cell bolt-list-cell'
-            : 'bolt-table-cell bolt-list-cell'
+            ? 'bolt-table-two-line-cell bolt-table-cell bolt-list-cell cc-pr-td-cell-updated'
+            : 'bolt-table-cell bolt-list-cell cc-pr-td-cell-updated'
         }
         role="gridcell"
       >
@@ -477,7 +477,7 @@ export function TestDecompositionPrSection({
             )}
 
             {!isPending && !errorMessage && items.length > 0 && (
-              <div className="bolt-table-container flex-grow h-scroll-hidden">
+              <div className="cc-pr-td-table-container bolt-table-container flex-grow h-scroll-hidden">
                 <table
                   aria-label="Pull request table"
                   aria-colcount={6}
@@ -486,10 +486,10 @@ export function TestDecompositionPrSection({
                 >
                   <colgroup>
                     <col style={{ width: '8px' }} />
-                    <col style={{ width: '3rem' }} />
+                    <col className="cc-pr-td-col-creator" style={{ width: '3rem' }} />
                     <col />
                     <col className="cc-pr-td-col-reviewers" style={{ width: '10rem' }} />
-                    <col style={{ width: '4rem' }} />
+                    <col className="cc-pr-td-col-comments" style={{ width: '4rem' }} />
                     <col className="cc-pr-td-col-updated" />
                     <col style={{ width: '2.625rem' }} />
                     <col style={{ width: '8px' }} />

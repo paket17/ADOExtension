@@ -8,7 +8,7 @@ export interface ReviewerVoteMeta {
 const REVIEWER_VOTE_META: Record<number, ReviewerVoteMeta> = {
   10: { label: 'Approved', iconClass: 'approved ms-Icon--CompletedSolid' },
   5: { label: 'Approved with suggestions', iconClass: 'approved ms-Icon--CompletedSolid' },
-  [-5]: { label: 'Waiting for author', iconClass: 'waiting ms-Icon--Clock' },
+  [-5]: { label: 'Waiting for author', iconClass: 'waiting ms-Icon--AwayStatus' },
   [-10]: { label: 'Rejected', iconClass: 'rejected ms-Icon--StatusErrorFull' },
 };
 

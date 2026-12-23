@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import {
   collectionUrl,
   isAzureDevOpsPage,
+  isNonMinePrListTabId,
+  isPrMineTabActive,
   isTestPlansDefinePage,
   parsePrListUrl,
   parsePrUrl,
@@ -51,6 +53,24 @@ describe('tfs/context', () => {
     expect(
       isTestPlansDefinePage({ pathname: '/DefaultCollection/Mobile/_testPlans/execute' } as Location),
     ).toBe(false);
+  });
+
+  it('detects Mine tab using both URL query param and selected tab element', () => {
+    const mineSelectedDoc = { querySelector: () => ({}) as Element };
+    const noneSelectedDoc = { querySelector: () => null };
+
+    expect(isPrMineTabActive({ search: '?_a=mine' }, mineSelectedDoc)).toBe(true);
+    expect(isPrMineTabActive({ search: '' }, mineSelectedDoc)).toBe(true);
+    expect(isPrMineTabActive({ search: '?_a=active' }, mineSelectedDoc)).toBe(false);
+    expect(isPrMineTabActive({ search: '?_a=completed' }, mineSelectedDoc)).toBe(false);
+    expect(isPrMineTabActive({ search: '?_a=mine' }, noneSelectedDoc)).toBe(false);
+
+    expect(isNonMinePrListTabId('__bolt-tab-active')).toBe(true);
+    expect(isNonMinePrListTabId('__bolt-tab-completed')).toBe(true);
+    expect(isNonMinePrListTabId('__bolt-tab-abandoned')).toBe(true);
+    expect(isNonMinePrListTabId('__bolt-tab-mine')).toBe(false);
+    expect(isNonMinePrListTabId('__bolt-tab-activeMine')).toBe(false);
+    expect(isNonMinePrListTabId('__bolt-tab-reviewed')).toBe(false);
   });
 
   it('detects TFS / Azure DevOps pages and ignores unrelated sites', () => {

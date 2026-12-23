@@ -38,7 +38,14 @@ describe('pr-test-decomposition/utils', () => {
       label: 'Approved',
       iconClass: 'approved ms-Icon--CompletedSolid',
     });
-    expect(getReviewerVoteMeta(-5)?.label).toBe('Waiting for author');
+    expect(getReviewerVoteMeta(-5)).toEqual({
+      label: 'Waiting for author',
+      iconClass: 'waiting ms-Icon--AwayStatus',
+    });
+    expect(getReviewerVoteMeta(-10)).toEqual({
+      label: 'Rejected',
+      iconClass: 'rejected ms-Icon--StatusErrorFull',
+    });
     expect(getReviewerVoteMeta(0)).toBeNull();
   });
 
